@@ -9,7 +9,7 @@ export function compile(operation, manifest) {
   const params=[], from=[], conditions=[], bindings=new Map(), filters=[];
   let projection, ordering=[], limit, offset=0, distinct=false, wrappers=0, nativeJoins=0;
   const parameter = value => { params.push(value); return '$'+params.length; };
-  const termId = term => `(SELECT id FROM terms WHERE term=${parameter(encodeTerm(term))})`;
+  const termId = term => { const key=encodeTerm(term); return `(SELECT id FROM terms WHERE h=md5_number_lower(${parameter(key)}) AND term=${parameter(key)})`; };
   const unsupported = message => { throw new UnsupportedAlgebraError(message); };
   const bind = (term,ref) => {
     if (term.termType !== 'Variable') { conditions.push(`${ref.id}=${termId(term)}`); return; }

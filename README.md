@@ -26,11 +26,13 @@ const bindings = await (await engine.queryBindings(sparql)).toArray();
 await engine.close();
 ```
 
-Node opens a local file with native DuckDB (`backend: 'wasm'` for DuckDB-Wasm). The browser build runs DuckDB-Wasm in a worker (`bundles` overrides the jsDelivr default) and wraps its range reads in a block cache (`src/range-cache.mjs`; `cache: {blockSize, maxBytes}`, `cache: false` to disable). The cache answers HEAD locally, never refetches a byte, and merges adjacent missing blocks into one request. On the 32-product database a full workload goes from 56 requests / 6.5 MB to 23 requests / 3.8 MB.
+Node opens a local file with native DuckDB (`backend: 'wasm'` for DuckDB-Wasm). The browser build runs DuckDB-Wasm in a worker (`bundles` overrides the jsDelivr default) and wraps its range reads in a block cache (`src/range-cache.mjs`; `cache: {blockSize, maxBytes}`, `cache: false` to disable). The cache answers HEAD locally, never refetches a byte, and merges adjacent missing blocks into one request. Over the original 4.75 MB database a full workload went from 56 requests / 6.5 MB to 35 requests / 4.7 MB.
 
 ## Footprint
 
-The converter uses only DuckDB settings: 64 KiB blocks and `storage_compatibility_version = 'latest'` (config keys `blockSize`, `storageVersion`). That took the 32-product database from 4.75 MB to 4.08 MB and the 100-product one from 11.3 MB to 8.9 MB. Databases need a DuckDB at least as new as the one in the manifest. Most remaining space is the `UNIQUE(term)` index (~1.6 MB), which runtime constant lookups use; shrinking it needs a schema change.
+Settings: 64 KiB blocks and `storage_compatibility_version = 'latest'` (config keys `blockSize`, `storageVersion`), which alone took the 32-product database from 4.75 MB to 4.08 MB. Databases need a DuckDB at least as new as the one in the manifest.
+
+Schema (v2): `terms` has no `UNIQUE(term)` index (a string ART cost ~1.7 MB, over a third of the file). Rows carry `h = md5_number_lower(term)` and are stored ordered by `h`; constant lookups use `h = md5_number_lower(?) AND term = ?`, which zonemaps prune, and `PRIMARY KEY(id)` serves id → term decoding. Result: 32 products 2.4 MB, 100 products 4.7 MB (was 4.75 / 11.3 MB), and a full workload over HTTP now reads the 2.4 MB file in 17 requests.
 
 ## Layout
 

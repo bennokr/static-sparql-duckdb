@@ -48,12 +48,13 @@ filters:
 
 ## Storage
 
-The core RDF representation is dictionary encoded:
+The core RDF representation is dictionary encoded. Terms are looked up by `h = md5_number_lower(?) AND term = ?` (zonemap pruning) rather than by a `UNIQUE(term)` string index, which would cost more space than the table itself:
 
 ```sql
 CREATE TABLE terms (
   id   UINTEGER PRIMARY KEY,
-  term VARCHAR UNIQUE NOT NULL
+  term VARCHAR NOT NULL,
+  h    UBIGINT NOT NULL      -- md5_number_lower(term); rows stored ordered by h
 );
 
 CREATE TABLE triples (

@@ -30,12 +30,15 @@ export async function convert({ input, output, config }) {
   let committed = false;
   try {
     await db.exec('INSTALL fts; LOAD fts; BEGIN;');
-    await db.exec(`CREATE TABLE terms(id UINTEGER PRIMARY KEY, term VARCHAR UNIQUE NOT NULL);
+    await db.exec(`-- Lookup by md5 hash instead of UNIQUE(term): a string ART index costs ~3x the table itself. Rows are written
+      -- ordered by h, so equality on h prunes via zonemaps; PRIMARY KEY(id) serves id -> term decoding.
+      CREATE TABLE terms(id UINTEGER PRIMARY KEY, term VARCHAR NOT NULL, h UBIGINT NOT NULL);
+      CREATE TEMP TABLE terms_raw(id UINTEGER, term VARCHAR);
       CREATE TABLE triples(s UINTEGER NOT NULL, p UINTEGER NOT NULL, o UINTEGER NOT NULL);
       CREATE TEMP TABLE term_meta(id UINTEGER, lexical VARCHAR, datatype VARCHAR, language VARCHAR);
       CREATE TABLE search_documents(id UINTEGER PRIMARY KEY, keyword VARCHAR, prefix VARCHAR, fuzzy VARCHAR);
       CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR);`);
-    const ta = await db.connection.createAppender('terms');
+    const ta = await db.connection.createAppender('terms_raw');
     const ma = await db.connection.createAppender('term_meta');
     const qa = await db.connection.createAppender('triples');
     const ids = new Map(); const terms = new Map(); const seen = new Set();
@@ -59,6 +62,7 @@ export async function convert({ input, output, config }) {
       seen.add(key); for (const n of row) qa.appendUInteger(n); qa.endRow();
     }
     ta.closeSync(); ma.closeSync(); qa.closeSync();
+    await db.exec('INSERT INTO terms SELECT id, term, md5_number_lower(term) AS h FROM terms_raw ORDER BY h; DROP TABLE terms_raw;');
     await db.exec('CREATE TABLE sorted_triples AS SELECT * FROM triples ORDER BY p,s,o; DROP TABLE triples; ALTER TABLE sorted_triples RENAME TO triples;');
     const predicateIds = list => list.map(p => ids.get(JSON.stringify(['N', p]))).filter(Boolean);
     const eligible = list => predicateIds(list).join(',') || '0';
@@ -107,7 +111,7 @@ export async function convert({ input, output, config }) {
     await db.exec(`PRAGMA create_fts_index('search_documents','id','keyword','prefix','fuzzy',stemmer='none',stopwords='none');`);
     const counts = {};
     for (const table of ['terms','triples','search_documents',...specs.map(s => s[0])]) counts[table] = Number((await db.query(`SELECT count(*) AS n FROM ${table}`))[0].n);
-    const metadata = { schemaVersion: 1, config: expanded, typedPredicates, counts, duplicateTriples,
+    const metadata = { schemaVersion: 2, config: expanded, typedPredicates, counts, duplicateTriples,
       inputSha256: createHash('sha256').update(bytes).digest('hex'),
       searchSemantics: { keyword: 'BM25 OR tokens; no stemming/stopwords', prefix: 'single normalized token prefix', fuzzy: 'single normalized token; Levenshtein distance <= 1' },
       nativeDuckdb: (await db.query('SELECT version() AS v'))[0].v };
