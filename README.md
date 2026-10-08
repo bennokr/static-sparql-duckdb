@@ -40,4 +40,6 @@ Schema (v2): `terms` has no `UNIQUE(term)` index (a string ART cost ~1.7 MB, ove
 
 ## Scope
 
-Conjunctive default-graph SELECT, BGPs, configured native comparisons, local text `SERVICE`, DISTINCT, ORDER BY, LIMIT/OFFSET. Unsupported expressions fail explicitly; other operations (e.g. OPTIONAL) are handled by Comunica. No aggregates, property paths, GRAPH, subqueries, or federation yet. The public `StaticRdfEngine.create()` API is not implemented.
+Conjunctive default-graph SELECT, BGPs, configured native comparisons (incl. `xsd:decimal(STR(?x))` / `xsd:double(STR(?x))`), local text `SERVICE`, DISTINCT (with ORDER BY when the sort keys are projected), ORDER BY on typed values, scores and plain string literals, LIMIT/OFFSET. BSBM Explore Q1 and Q10 run as one DuckDB statement (`test/bsbm-explore.test.mjs`).
+
+**Ordering note:** string ORDER BY is Unicode codepoint order (SQL binary collation, per SPARQL's simple-literal comparison). Comunica's own in-memory sort uses locale collation, so mixed-case labels can order differently with and without pushdown. Only predicates whose objects are all `xsd:string`/`rdf:langString` (recorded in the manifest as `stringPredicates`) are ordered this way. Unsupported expressions fail explicitly; other operations (e.g. OPTIONAL) are handled by Comunica. No aggregates, property paths, GRAPH, subqueries, or federation yet. The public `StaticRdfEngine.create()` API is not implemented.

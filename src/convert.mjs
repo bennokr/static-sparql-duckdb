@@ -109,9 +109,12 @@ export async function convert({ input, output, config }) {
     }
     // One FTS schema for all fields; per-mode eligibility remains separate.
     await db.exec(`PRAGMA create_fts_index('search_documents','id','keyword','prefix','fuzzy',stemmer='none',stopwords='none');`);
+    // Predicates whose objects are all xsd:string / rdf:langString literals: the compiler may ORDER BY their lexical form.
+    const stringPredicates = (await db.query(`SELECT t.p FROM triples t JOIN term_meta m ON m.id=t.o GROUP BY t.p
+      HAVING bool_and(m.datatype IN ('${XSD}string','http://www.w3.org/1999/02/22-rdf-syntax-ns#langString'))`)).map(r => terms.get(r.p).value).sort();
     const counts = {};
     for (const table of ['terms','triples','search_documents',...specs.map(s => s[0])]) counts[table] = Number((await db.query(`SELECT count(*) AS n FROM ${table}`))[0].n);
-    const metadata = { schemaVersion: 2, config: expanded, typedPredicates, counts, duplicateTriples,
+    const metadata = { schemaVersion: 2, config: expanded, typedPredicates, stringPredicates, counts, duplicateTriples,
       inputSha256: createHash('sha256').update(bytes).digest('hex'),
       searchSemantics: { keyword: 'BM25 OR tokens; no stemming/stopwords', prefix: 'single normalized token prefix', fuzzy: 'single normalized token; Levenshtein distance <= 1' },
       nativeDuckdb: (await db.query('SELECT version() AS v'))[0].v };

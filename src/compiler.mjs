@@ -17,7 +17,8 @@ export function compile(operation, manifest) {
     if (old) {
       if (old.kind==='score' || ref.kind==='score') unsupported('Joining computed scores as RDF terms is outside sprint 1');
       conditions.push(`${old.id}=${ref.id}`);
-      if (!old.typed && ref.typed) bindings.set(term.value,{...old,typed:ref.typed,owner:ref.owner});
+      if (!old.typed && ref.typed) bindings.set(term.value,{...old,typed:ref.typed,owner:ref.owner,plain:old.plain||ref.plain});
+      else if (!old.plain && ref.plain) bindings.set(term.value,{...old,plain:true});
     } else bindings.set(term.value,ref);
   };
   function pattern(p) {
@@ -27,7 +28,8 @@ export function compile(operation, manifest) {
     from.push(owner);
     for (const [key,column] of [['subject','s'],['predicate','p'],['object','o']]) {
       const typed=column==='o' && p.predicate.termType==='NamedNode' ? manifest.typedPredicates[p.predicate.value] : undefined;
-      bind(p[key],{id:`${alias}.${column}`,kind:'term',typed,owner});
+      const plain=column==='o' && p.predicate.termType==='NamedNode' && (manifest.stringPredicates ?? []).includes(p.predicate.value);
+      bind(p[key],{id:`${alias}.${column}`,kind:'term',typed,owner,plain});
     }
   }
   function service(op) {
@@ -157,12 +159,17 @@ export function compile(operation, manifest) {
       return constant(e.term);
     }
     const fn=e.name?.value ?? e.function?.value;
-    if(expressionType==='named' && fn===XSD+'decimal') {
+    if(expressionType==='named' && (fn===XSD+'decimal' || fn===XSD+'double')) {
+      const target=fn===XSD+'double'?'double':'decimal';
       const arg=e.args[0];
-      if(e.args.length!==1 || arg.operator!=='str' || arg.args?.length!==1) unsupported('Sprint 1 supports xsd:decimal(STR(?value)) casts');
-      const value=expression(arg.args[0],true);
-      if(value.type!=='numeric') unsupported('Decimal cast requires a materialized numeric predicate');
-      return {sql:`CAST(${value.sql} AS DECIMAL(38,18))`,type:'numeric',numericType:'decimal'};
+      if(e.args.length!==1 || arg.operator!=='str' || arg.args?.length!==1) unsupported(`Only xsd:${target}(STR(?value)) casts are supported`);
+      const inner=arg.args[0], ref=(inner.subType ?? inner.expressionType)==='term' && inner.term.termType==='Variable' ? bindings.get(inner.term.value) : undefined;
+      const value=expression(inner,true);
+      if(value.type!=='numeric') unsupported(`xsd:${target} cast requires a materialized numeric predicate`);
+      if(target==='decimal') return {sql:`CAST(${value.sql} AS DECIMAL(38,18))`,type:'numeric',numericType:'decimal'};
+      // Parse the lexical form: DECIMAL(38,18) -> DOUBLE can be off by an ulp, the string parse is correctly rounded.
+      if(ref && ref.kind==='term' && value.numericType==='decimal') return {sql:`TRY_CAST((SELECT json_extract_string(term,'$[1]') FROM terms WHERE id=${ref.id}) AS DOUBLE)`,type:'numeric',numericType:'double'};
+      return {sql:`CAST(${value.sql} AS DOUBLE)`,type:'numeric',numericType:'double'};
     }
     if(expressionType!=='operator') unsupported('Unsupported SPARQL expression');
     const op=e.operator;
@@ -189,20 +196,30 @@ export function compile(operation, manifest) {
     if(value.type!=='boolean') unsupported('Unsupported FILTER effective boolean value');
     conditions.push(value.sql);
   }
-  const orderSql=ordering.map(e=> {
+  const mentioned=(e,out=new Set())=> { if(e.term?.termType==='Variable') out.add(e.term.value); for(const x of e.args ?? []) mentioned(x,out); return out; };
+  const orderKeys=ordering.map(e=> {
     const descending=(e.subType ?? e.expressionType)==='operator' && e.operator==='desc';
-    const value=expression(descending?e.args[0]:e);
+    const inner=descending?e.args[0]:e;
+    const ref=(inner.subType ?? inner.expressionType)==='term' && inner.term.termType==='Variable' ? bindings.get(inner.term.value) : undefined;
+    // Plain (xsd:string / rdf:langString only) predicates: order by lexical form, i.e. codepoint order as in SPARQL.
+    const value=ref?.kind==='term' && !ref.typed && ref.plain
+      ? {sql:`(SELECT json_extract_string(term,'$[1]') FROM terms WHERE id=${ref.id})`,type:'string'}
+      : expression(inner);
     if(value.type==='custom') unsupported('ORDER BY custom datatype requires an explicit cast');
-    return `${value.sql} ${descending?'DESC':'ASC'} NULLS ${descending?'LAST':'FIRST'}`;
+    return {sql:value.sql,descending,variables:mentioned(inner)};
   });
+  const orderSql=orderKeys.map((k,i)=>`${distinct?'"o'+i+'"':k.sql} ${k.descending?'DESC':'ASC'} NULLS ${k.descending?'LAST':'FIRST'}`);
   projection ??= [...bindings.keys()];
   const columns=projection.map((name,index)=> {
     const ref=bindings.get(name);
     if(!ref) unsupported('Unbound projection is outside sprint 1');
     return {name,column:'c'+index,kind:ref.kind,sql:ref.kind==='score'?ref.id:`(SELECT term FROM terms WHERE id=${ref.id})`};
   });
-  if(distinct && orderSql.length) unsupported('DISTINCT plus ORDER BY is outside sprint 1');
-  let sql=`SELECT ${distinct?'DISTINCT ':''}${columns.map(c=>`${c.sql} AS ${quote(c.column)}`).join(',') || '1 AS __unit'}\n`+
+  // DISTINCT + ORDER BY: sort keys join the DISTINCT select list, which is only equivalent when every key is a
+  // function of projected variables (otherwise ORDER BY would see rows that DISTINCT collapses).
+  if(distinct && orderKeys.some(k=>[...k.variables].some(v=>!projection.includes(v)))) unsupported('DISTINCT with ORDER BY on non-projected variables is outside sprint 1');
+  const selectList=[...columns.map(c=>`${c.sql} AS ${quote(c.column)}`),...(distinct?orderKeys.map((k,i)=>`${k.sql} AS "o${i}"`):[])];
+  let sql=`SELECT ${distinct?'DISTINCT ':''}${selectList.join(',') || '1 AS __unit'}\n`+
     (from.length?`FROM ${from.map(f=>f.sql).join(' CROSS JOIN ')}\n`:'')+
     (conditions.length?`WHERE ${conditions.map(x=>'('+x+')').join(' AND ')}\n`:'')+
     (orderSql.length?`ORDER BY ${orderSql.join(',')}\n`:'')+
