@@ -26,7 +26,7 @@ export async function convert({ input, output, config }) {
   const expanded = expandConfig(config);
   await mkdir(dirname(resolve(output)), { recursive: true });
   await unlink(output).catch(e => { if (e.code !== 'ENOENT') throw e; });
-  const db = await openNative(output,false,{default_block_size:String(config.blockSize ?? 16384)});
+  const db = await openNative(output,false,{default_block_size:String(config.blockSize ?? 65536),storage_compatibility_version:config.storageVersion ?? 'latest'});
   let committed = false;
   try {
     await db.exec('INSTALL fts; LOAD fts; BEGIN;');

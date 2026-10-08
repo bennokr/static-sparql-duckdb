@@ -31,5 +31,12 @@
   },
   "engines": {
     "node": ">=24"
-  }
+  },
+  "exports": {
+    ".": {
+      "browser": "./src/index.browser.mjs",
+      "default": "./src/index.node.mjs"
+    }
+  },
+  "main": "./src/index.node.mjs"
 }
