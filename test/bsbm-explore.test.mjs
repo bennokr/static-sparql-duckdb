@@ -76,3 +76,68 @@ test('ORDER BY plain literal, DISTINCT + ORDER BY, and the guards around them', 
     await assert.rejects(run(HEAD + 'SELECT ?feature WHERE {?s bsbm:productFeature ?feature} ORDER BY ?feature', graph.source), /configured predicate/);
   } finally { graph.db.close(); }
 });
+
+test('collation option: ORDER BY matches Comunica locale order; invalid names are rejected', async () => {
+  const { DuckDBQuerySource } = await import('../src/query-source.mjs');
+  const graph = await openGraph('build/graph.duckdb');
+  const store = await storeFromFile('fixtures/bsbm-32.nt');
+  try {
+    const source = new DuckDBQuerySource(graph.db, graph.manifest, { collation: 'en' });
+    for (const q of [
+      HEAD + 'SELECT ?label WHERE {?product rdfs:label ?label} ORDER BY DESC(?label) LIMIT 9',
+      HEAD + 'SELECT DISTINCT ?label WHERE {?s rdfs:label ?label} ORDER BY ?label',
+    ]) {
+      const rows = await run(q, source), expected = await reference(q, store);
+      assert.equal(source.calls.length > 0, true);
+      assert.deepEqual(rows.map(r => r.get('label').value), expected.map(r => r.get('label').value));
+    }
+    const bad = new DuckDBQuerySource(graph.db, graph.manifest, { collation: 'en"; DROP TABLE terms; --' });
+    await assert.rejects(run(HEAD + 'SELECT ?label WHERE {?s rdfs:label ?label} ORDER BY ?label', bad), /collation/);
+  } finally { graph.db.close(); }
+});
+
+// BSBM Explore Q4 (UNION of two feature/numeric conjunctions, DISTINCT, ORDER BY ?label, OFFSET 5 LIMIT 10).
+function q4(store) {
+  const typeOf = p => store.getObjects(p, RDF_TYPE, null)[0].value;
+  const products = store.getSubjects(B + 'productPropertyNumeric1', null, null);
+  const byType = new Map();
+  for (const p of products) byType.set(typeOf(p), (byType.get(typeOf(p)) ?? 0) + 1);
+  const type = [...byType].sort((a, b) => b[1] - a[1])[0][0]; // most populated product type, so OFFSET 5 still leaves rows
+  const ofType = products.filter(p => typeOf(p) === type);
+  const counts = new Map();
+  for (const p of ofType) for (const f of store.getObjects(p, B + 'productFeature', null)) counts.set(f.value, (counts.get(f.value) ?? 0) + 1);
+  const [f1, f2] = [...counts].sort((a, b) => b[1] - a[1]).map(([f]) => f);
+  const branch = (fa, fb, prop, bound, op) => `{ ?product rdfs:label ?label . ?product rdf:type <${type}> .
+      ?product bsbm:productFeature <${fa}> . ?product bsbm:productFeature <${fb}> .
+      ?product bsbm:productPropertyTextual1 ?propertyTextual . ?product bsbm:${prop} ?p . FILTER (?p ${op} ${bound}) }`;
+  return HEAD + `SELECT DISTINCT ?product ?label ?propertyTextual WHERE {
+    ${branch(f1, f1, 'productPropertyNumeric1', 0, '>')} UNION ${branch(f1, f2, 'productPropertyNumeric2', 0, '>')}
+  } ORDER BY ?label OFFSET 5 LIMIT 10`;
+}
+
+for (const products of [32, 100]) test(`BSBM ${products}: Explore Q4 (UNION) is one DuckDB statement and matches the RDF reference`, async () => {
+  const graph = await openGraph(products === 32 ? 'build/graph.duckdb' : `build/bsbm-${products}.duckdb`);
+  const store = await storeFromFile(`fixtures/bsbm-${products}.nt`);
+  try {
+    const query = q4(store), before = graph.source.calls.length;
+    const rows = await run(query, graph.source), expected = await reference(query, store);
+    assert.ok(rows.length > 0, 'Q4 must be nonempty');
+    assert.equal(graph.source.calls.length - before, 1);
+    assert.match(graph.source.calls.at(-1).sql, /UNION ALL/);
+    assert.deepEqual(rows.map(r => r.get('label').value), expected.map(r => r.get('label').value));
+    const labels = rows.map(r => r.get('label').value);
+    if (new Set(labels).size === labels.length) assert.deepEqual(bag(rows), bag(expected));
+  } finally { graph.db.close(); }
+});
+
+test('UNION: variables missing from a branch stay unbound; shapes outside the contract fail explicitly', async () => {
+  const graph = await openGraph('build/graph.duckdb');
+  const store = await storeFromFile('fixtures/bsbm-32.nt');
+  try {
+    const q = HEAD + `SELECT ?s ?label ?feature WHERE { { ?s rdfs:label ?label } UNION { ?s bsbm:productFeature ?feature } } LIMIT 100000`;
+    const rows = await run(q, graph.source), expected = await reference(q, store);
+    assert.deepEqual(bag(rows), bag(expected));
+    assert.ok(rows.some(r => !r.has('label')) && rows.some(r => !r.has('feature')));
+    await assert.rejects(run(HEAD + `SELECT ?s WHERE { { ?s rdfs:label ?l } UNION { ?s bsbm:productFeature ?f } FILTER(?s != <urn:x>) }`, graph.source), /UNION/);
+  } finally { graph.db.close(); }
+});

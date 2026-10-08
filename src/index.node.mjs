@@ -4,12 +4,13 @@ import { openWasm } from './wasm-node.mjs';
 
 export class StaticRdfEngine extends Core {
   /**
-   * @param {{database: string, backend?: 'native'|'wasm'}} options
+   * @param {{database: string, backend?: 'native'|'wasm', collation?: string}} options
    *   database: path to a graph.duckdb file. backend: 'native' (default) or 'wasm' (DuckDB-Wasm, in memory).
+   *   collation: DuckDB collation (e.g. 'en') for string ORDER BY; default binary codepoint order.
    */
-  static async create({ database, backend = 'native' }) {
+  static async create({ database, backend = 'native', collation }) {
     if (/^https?:\/\//.test(database)) throw new Error('Remote databases need a browser (src/index.browser.mjs)');
     const executor = backend === 'wasm' ? await openWasm({ path: database }) : await openNative(database, true);
-    return this.fromExecutor(executor);
+    return this.fromExecutor(executor, { collation });
   }
 }

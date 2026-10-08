@@ -7,9 +7,10 @@ export class StaticRdfEngine extends Core {
    * @param {{database: string, bundles?: object, cache?: false|{blockSize?: number, maxBytes?: number}}} options
    *   database: URL of a graph.duckdb served with HTTP Range + CORS support.
    *   bundles: DuckDB-Wasm bundles ({mvp,eh}: {mainModule, mainWorker}); defaults to jsDelivr.
+   *   collation: DuckDB collation (e.g. 'en') for string ORDER BY; default binary codepoint order.
    *   cache: block cache for range reads (default on, 64 KiB blocks, 256 MiB); false disables it.
    */
-  static async create({ database, bundles = duckdb.getJsDelivrBundles(), cache = {} }) {
+  static async create({ database, bundles = duckdb.getJsDelivrBundles(), cache = {}, collation }) {
     const bundle = await duckdb.selectBundle(bundles);
     const worker = cache === false ? new Worker(bundle.mainWorker) : createCachedWorker(bundle.mainWorker, cache);
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
@@ -27,6 +28,6 @@ export class StaticRdfEngine extends Core {
       },
       async close() { await connection.close(); await db.terminate(); worker.terminate(); },
     };
-    return this.fromExecutor(executor);
+    return this.fromExecutor(executor, { collation });
   }
 }
