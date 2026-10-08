@@ -1,0 +1,19 @@
+{
+  "prefixes": {
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "rev": "http://purl.org/stuff/rev#",
+    "bsbm": "http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/"
+  },
+  "datatypeMappings": {"bsbm:USD": "xsd:decimal"},
+  "search": {
+    "keyword": ["rdfs:label", "rdfs:comment", "dc:title", "rev:text", "bsbm:productPropertyTextual1", "bsbm:productPropertyTextual2", "bsbm:productPropertyTextual3"],
+    "prefix": ["rdfs:label", "dc:title"],
+    "fuzzy": ["rdfs:label", "dc:title"]
+  },
+  "filters": {
+    "numeric": ["bsbm:productPropertyNumeric1", "bsbm:productPropertyNumeric2", "bsbm:price"],
+    "integer": ["bsbm:deliveryDays", "bsbm:rating1", "bsbm:rating2", "bsbm:rating3", "bsbm:rating4"],
+    "date": ["bsbm:validFrom", "bsbm:validTo", "bsbm:reviewDate"]
+  }
+}

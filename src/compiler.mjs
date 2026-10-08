@@ -1,0 +1,223 @@
+import { encodeTerm, normalizeText, tokens, XSD, TS } from './terms.mjs';
+const quote = s => '"' + s.replaceAll('"','""') + '"';
+const kinds = { numeric_values:'numeric',integer_values:'numeric',decimal_values:'numeric',date_values:'date',time_values:'dateTime',boolean_values:'boolean' };
+export class UnsupportedAlgebraError extends Error {}
+
+// A deliberately bounded first-sprint compiler: conjunctive default-graph SELECT.
+// It receives Comunica algebra, never parses SPARQL syntax or rewrites query text.
+export function compile(operation, manifest) {
+  const params=[], from=[], conditions=[], bindings=new Map(), filters=[];
+  let projection, ordering=[], limit, offset=0, distinct=false, wrappers=0, nativeJoins=0;
+  const parameter = value => { params.push(value); return '$'+params.length; };
+  const termId = term => `(SELECT id FROM terms WHERE term=${parameter(encodeTerm(term))})`;
+  const unsupported = message => { throw new UnsupportedAlgebraError(message); };
+  const bind = (term,ref) => {
+    if (term.termType !== 'Variable') { conditions.push(`${ref.id}=${termId(term)}`); return; }
+    const old=bindings.get(term.value);
+    if (old) {
+      if (old.kind==='score' || ref.kind==='score') unsupported('Joining computed scores as RDF terms is outside sprint 1');
+      conditions.push(`${old.id}=${ref.id}`);
+      if (!old.typed && ref.typed) bindings.set(term.value,{...old,typed:ref.typed,owner:ref.owner});
+    } else bindings.set(term.value,ref);
+  };
+  function pattern(p) {
+    if (p.graph.termType!=='DefaultGraph') unsupported('Named graphs are outside sprint 1');
+    const alias='t'+from.length;
+    const owner={ sql:`triples ${alias}`,alias };
+    from.push(owner);
+    for (const [key,column] of [['subject','s'],['predicate','p'],['object','o']]) {
+      const typed=column==='o' && p.predicate.termType==='NamedNode' ? manifest.typedPredicates[p.predicate.value] : undefined;
+      bind(p[key],{id:`${alias}.${column}`,kind:'term',typed,owner});
+    }
+  }
+  function service(op) {
+    if (op.name.termType!=='NamedNode' || op.name.value!==TS) unsupported('Only the reserved local textSearch SERVICE is supported');
+    if (op.silent) unsupported('SERVICE SILENT is outside sprint 1');
+    const descriptorPatterns=[];
+    function descriptor(input) {
+      if(input.type==='bgp') descriptorPatterns.push(...input.patterns);
+      else if(input.type==='pattern') descriptorPatterns.push(input);
+      else if(input.type==='join') input.input.forEach(descriptor);
+      else unsupported('Text SERVICE must contain one descriptor BGP');
+    }
+    descriptor(op.input);
+    const attributes=new Map(); let subject;
+    for (const p of descriptorPatterns) {
+      if (p.predicate.termType!=='NamedNode' || !p.predicate.value.startsWith(TS+'#')) unsupported('Invalid textSearch descriptor');
+      if (subject && !subject.equals(p.subject)) unsupported('Only one textSearch descriptor is supported');
+      subject=p.subject;
+      const key=p.predicate.value.slice((TS+'#').length);
+      if (!['query','mode','result','score'].includes(key) || attributes.has(key)) unsupported('Invalid or duplicate textSearch attribute');
+      attributes.set(key,p.object);
+    }
+    const query=attributes.get('query'); const result=attributes.get('result'); const score=attributes.get('score');
+    if (query?.termType!=='Literal' || query.datatype.value!==XSD+'string' || !result) unsupported('Text query must be a constant xsd:string and result is required');
+    const modeTerm=attributes.get('mode');
+    if (modeTerm && (modeTerm.termType!=='NamedNode' || ![TS+'#keyword',TS+'#prefix',TS+'#fuzzy'].includes(modeTerm.value))) unsupported('Unknown search mode');
+    const mode=modeTerm?.value.slice((TS+'#').length) ?? 'keyword';
+    if (!manifest.config.search[mode]?.length) unsupported(`Search mode ${mode} is not configured`);
+    let sql;
+    if (mode==='keyword') {
+      const words=[...new Set(tokens(query.value))];
+      if(!words.length) sql='SELECT id,0::DOUBLE AS score FROM search_documents WHERE FALSE';
+      else {
+        // Equivalent to DuckDB's persisted match_bm25 macro for this conversion
+        // profile (no stemming/stopwords). Uses core SQL, so runtime queries do
+        // not need to download a second FTS Wasm binary to evaluate stem().
+        const wordParams=words.map(parameter).join(',');
+        sql=`SELECT d.name AS id,sum(log((st.num_docs-di.df+0.5)/(di.df+0.5)+1)*
+          (tf.tf*2.2)/(tf.tf+1.2*(0.25+0.75*d.len/st.avgdl))) AS score
+          FROM (SELECT tt.docid,tt.termid,count(*) AS tf FROM fts_main_search_documents.terms tt
+            JOIN fts_main_search_documents.fields f USING(fieldid)
+            JOIN fts_main_search_documents.dict di USING(termid)
+            WHERE f.field='keyword' AND di.term IN (${wordParams}) GROUP BY tt.docid,tt.termid) tf
+          JOIN fts_main_search_documents.docs d USING(docid)
+          JOIN fts_main_search_documents.dict di USING(termid)
+          CROSS JOIN fts_main_search_documents.stats st GROUP BY d.name`;
+      }
+    } else {
+      const word=tokens(query.value);
+      if (word.length!==1 || normalizeText(query.value).trim()!==word[0]) unsupported('Prefix/fuzzy search requires one alphabetic token');
+      const q=parameter(word[0]);
+      const predicate=mode==='prefix' ? `starts_with(di.term,${q})` : `levenshtein(di.term,${q})<=1`;
+      const scoring=mode==='prefix' ? `length(${q})::DOUBLE/length(di.term)` : `1.0/(1+levenshtein(di.term,${q}))`;
+      // Uses the persisted FTS postings, with a per-field predicate restriction.
+      sql=`SELECT d.name AS id,max(${scoring}) AS score FROM fts_main_search_documents.dict di
+        JOIN fts_main_search_documents.terms tt USING(termid)
+        JOIN fts_main_search_documents.docs d USING(docid)
+        JOIN fts_main_search_documents.fields f USING(fieldid)
+        WHERE f.field='${mode}' AND ${predicate} GROUP BY d.name`;
+    }
+    const alias='search'+from.length; from.push({sql:`(${sql}) ${alias}`,alias});
+    bind(result,{id:alias+'.id',kind:'term'});
+    if (score) {
+      if (score.termType!=='Variable') unsupported('Score must be a variable');
+      bind(score,{id:alias+'.score',kind:'score'});
+    }
+  }
+  function visit(op,inner=false) {
+    switch(op.type) {
+      case 'slice':
+        if(inner || limit!==undefined || offset) unsupported('Nested slices are outside sprint 1');
+        offset=op.start ?? 0; limit=op.length; return visit(op.input);
+      case 'project':
+        if(inner || projection) unsupported('Subqueries are outside sprint 1');
+        projection=op.variables.map(v=>v.value); wrappers++; return visit(op.input);
+      case 'distinct': if(inner) unsupported('Nested DISTINCT is outside sprint 1'); distinct=true; return visit(op.input);
+      case 'orderby': if(inner || ordering.length) unsupported('Nested ordering is outside sprint 1'); ordering=op.expressions; return visit(op.input);
+      case 'filter': filters.push(op.expression); return visit(op.input,inner);
+      case 'join': for (const input of op.input) visit(input,true); return;
+      case 'bgp': for (const p of op.patterns) pattern(p); return;
+      case 'pattern': return pattern(op);
+      case 'service': return service(op);
+      default: unsupported(`Unsupported algebra: ${op.type}`);
+    }
+  }
+  visit(operation);
+  function nativeValue(ref,cast=false) {
+    if(ref.kind==='score') return {sql:ref.id,type:'numeric',numericType:'double'};
+    if(!ref.typed) unsupported('Typed filter/order requires a configured predicate');
+    if(!ref.typed.complete) unsupported('Incomplete native materialization: mixed/invalid/out-of-range values require Comunica fallback');
+    if(ref.typed.datatypes.includes(XSD+'float')&&ref.typed.datatypes.includes(XSD+'double')) unsupported('Mixed float/double predicates are outside sprint 1');
+    if(!ref.valueSql) {
+      const alias='v'+nativeJoins++;
+      ref.owner.sql+=` LEFT JOIN ${ref.typed.table} ${alias} ON ${alias}.s=${ref.owner.alias}.s AND ${alias}.p=${ref.owner.alias}.p AND ${alias}.o=${ref.owner.alias}.o`;
+      ref.valueSql=alias+'.value';
+    }
+    const custom=ref.typed.datatypes.some(d=>!d.startsWith(XSD));
+    const numericType=ref.typed.table==='decimal_values'?'decimal':ref.typed.table==='integer_values'?'integer':ref.typed.datatypes.includes(XSD+'float')?'float':'double';
+    return {sql:ref.valueSql,type:custom && !cast ? 'custom' : kinds[ref.typed.table],numericType};
+  }
+  function constant(t) {
+    if(t.termType!=='Literal') return {sql:termId(t),type:'rdf'};
+    const dt=t.datatype.value;
+    const numeric= /^(integer|int|long|short|byte|nonNegativeInteger|positiveInteger|nonPositiveInteger|negativeInteger|unsignedInt|unsignedShort|unsignedByte|decimal|float|double)$/.test(dt.slice(XSD.length)) && dt.startsWith(XSD);
+    if(numeric) {
+      let cast=dt===XSD+'decimal' ? 'DECIMAL(38,18)' : ['float','double'].some(x=>dt===XSD+x) ? 'DOUBLE' : 'HUGEINT';
+      if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(t.value)) unsupported('Invalid numeric filter literal');
+      return {sql:`CAST(${parameter(t.value)} AS ${cast})`,type:'numeric',numericType:dt===XSD+'float'?'float':dt===XSD+'double'?'double':dt===XSD+'decimal'?'decimal':'integer'};
+    }
+    if(dt===XSD+'date' || dt===XSD+'dateTime') {
+      const type=dt.slice(XSD.length);
+      const re=type==='date' ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?$/;
+      if(!re.test(t.value)) unsupported('Timezone-bearing temporal comparisons are outside sprint 1');
+      return {sql:`TRY_CAST(${parameter(t.value)} AS ${type==='date'?'DATE':'TIMESTAMP'})`,type};
+    }
+    if(dt===XSD+'boolean') return {sql:`TRY_CAST(${parameter(t.value)} AS BOOLEAN)`,type:'boolean'};
+    unsupported('Unsupported filter literal datatype');
+  }
+  function expression(e,cast=false) {
+    const expressionType=e.subType ?? e.expressionType;
+    if(expressionType==='term') {
+      if(e.term.termType==='Variable') {
+        const ref=bindings.get(e.term.value);
+        if(!ref) unsupported('Unknown variable in filter/order');
+        return nativeValue(ref,cast);
+      }
+      return constant(e.term);
+    }
+    const fn=e.name?.value ?? e.function?.value;
+    if(expressionType==='named' && fn===XSD+'decimal') {
+      const arg=e.args[0];
+      if(e.args.length!==1 || arg.operator!=='str' || arg.args?.length!==1) unsupported('Sprint 1 supports xsd:decimal(STR(?value)) casts');
+      const value=expression(arg.args[0],true);
+      if(value.type!=='numeric') unsupported('Decimal cast requires a materialized numeric predicate');
+      return {sql:`CAST(${value.sql} AS DECIMAL(38,18))`,type:'numeric',numericType:'decimal'};
+    }
+    if(expressionType!=='operator') unsupported('Unsupported SPARQL expression');
+    const op=e.operator;
+    if(['&&','||'].includes(op)) {
+      const a=expression(e.args[0]),b=expression(e.args[1]);
+      if(a.type!=='boolean'||b.type!=='boolean') unsupported('Boolean connective requires boolean expressions');
+      return {sql:`(${a.sql} ${op==='&&'?'AND':'OR'} ${b.sql})`,type:'boolean'};
+    }
+    if(op==='!') { const a=expression(e.args[0]); if(a.type!=='boolean') unsupported('Unsupported EBV');return {sql:`NOT (${a.sql})`,type:'boolean'}; }
+    if(['=','!=','<','<=','>','>='].includes(op)) {
+      const a=expression(e.args[0]),b=expression(e.args[1]);
+      // SPARQL type error is an unbound/error result, so FILTER removes it.
+      if(a.type==='custom'||b.type==='custom'||a.type!==b.type) return {sql:'NULL::BOOLEAN',type:'boolean'};
+      if(a.type==='numeric') {
+        const promotion=[a.numericType,b.numericType].includes('double')?'DOUBLE':[a.numericType,b.numericType].includes('float')?'FLOAT':null;
+        if(promotion)return {sql:`(CAST(${a.sql} AS ${promotion}) ${op==='!='?'<>':op} CAST(${b.sql} AS ${promotion}))`,type:'boolean'};
+      }
+      return {sql:`(${a.sql} ${op==='!='?'<>':op} ${b.sql})`,type:'boolean'};
+    }
+    unsupported(`Unsupported expression operator: ${op}`);
+  }
+  for(const filter of filters) {
+    const value=expression(filter);
+    if(value.type!=='boolean') unsupported('Unsupported FILTER effective boolean value');
+    conditions.push(value.sql);
+  }
+  const orderSql=ordering.map(e=> {
+    const descending=(e.subType ?? e.expressionType)==='operator' && e.operator==='desc';
+    const value=expression(descending?e.args[0]:e);
+    if(value.type==='custom') unsupported('ORDER BY custom datatype requires an explicit cast');
+    return `${value.sql} ${descending?'DESC':'ASC'} NULLS ${descending?'LAST':'FIRST'}`;
+  });
+  projection ??= [...bindings.keys()];
+  const columns=projection.map((name,index)=> {
+    const ref=bindings.get(name);
+    if(!ref) unsupported('Unbound projection is outside sprint 1');
+    return {name,column:'c'+index,kind:ref.kind,sql:ref.kind==='score'?ref.id:`(SELECT term FROM terms WHERE id=${ref.id})`};
+  });
+  if(distinct && orderSql.length) unsupported('DISTINCT plus ORDER BY is outside sprint 1');
+  let sql=`SELECT ${distinct?'DISTINCT ':''}${columns.map(c=>`${c.sql} AS ${quote(c.column)}`).join(',') || '1 AS __unit'}\n`+
+    (from.length?`FROM ${from.map(f=>f.sql).join(' CROSS JOIN ')}\n`:'')+
+    (conditions.length?`WHERE ${conditions.map(x=>'('+x+')').join(' AND ')}\n`:'')+
+    (orderSql.length?`ORDER BY ${orderSql.join(',')}\n`:'')+
+    (limit!==undefined?`LIMIT ${checkedInteger(limit)}\n`:'')+
+    (offset?`OFFSET ${checkedInteger(offset)}\n`:'');
+  // Type-error branches may discard expressions and their constants. Bind only
+  // parameters present in the final SQL, with contiguous indexes for both clients.
+  const renumbered=new Map(),usedParams=[];
+  sql=sql.replace(/\$(\d+)\b/g,(_,index)=>{
+    if(!renumbered.has(index)){usedParams.push(params[Number(index)-1]);renumbered.set(index,usedParams.length);}
+    return '$'+renumbered.get(index);
+  });
+  return {sql,params:usedParams,columns,variables:projection,operationType:operation.type,nativeJoins};
+}
+function checkedInteger(n) {
+  if(!Number.isSafeInteger(n)||n<0) throw new UnsupportedAlgebraError('Invalid LIMIT/OFFSET');
+  return n;
+}
