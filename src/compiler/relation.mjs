@@ -1,28 +1,24 @@
 import { factory } from '../terms.mjs';
 import { unsupported } from './errors.mjs';
 import { flatBlock } from './block.mjs';
+import { FromItem, Select } from './select.mjs';
+import { join, raw, sql } from './sql.mjs';
 import { compileExpression } from './expressions.mjs';
 
 /**
  * A relation is what the outer SELECT reads from:
  *   bindings    variable name -> ref (an id column, plus native-value access)
  *   conditions  WHERE conditions of the outer SELECT
- *   fromSql     FROM clause text, or '' for none
+ *   fromItems() FROM entries; called at render time, after every expression has been compiled
  *   nullable    whether a variable can be unbound
  */
-export const whereClause = conditions =>
-  conditions.length ? `WHERE ${conditions.map(x => `(${x})`).join(' AND ')}\n` : '';
-
 function singleRelation(ctx, body) {
   const block = flatBlock(ctx, body);
   return {
     bindings: block.bindings,
     conditions: block.conditions,
     nullable: () => false,
-    // Lazy: ORDER BY expressions may still add typed-table joins to the patterns.
-    get fromSql() {
-      return block.fromSql();
-    },
+    fromItems: () => block.from,
   };
 }
 
@@ -52,10 +48,10 @@ function unionRef({ ctx, blocks, extras }, name, i) {
       column,
       natives.map(n => n.sql),
     );
-    return { sql: `u."${column}"`, type: natives[0].type, numericType: natives[0].numericType };
+    return { sql: raw(`u."${column}"`), type: natives[0].type, numericType: natives[0].numericType };
   };
   return {
-    id: `u."id${i}"`,
+    id: raw(`u."id${i}"`),
     kind: 'term',
     plain: everywhere && present.every(r => r.plain),
     nullable: !everywhere,
@@ -64,12 +60,15 @@ function unionRef({ ctx, blocks, extras }, name, i) {
 }
 
 function branchSelect(block, names, extras, k) {
-  const ids = names.map(
-    (name, i) => `${block.bindings.get(name)?.id ?? 'CAST(NULL AS UINTEGER)'} AS "id${i}"`,
-  );
-  const natives = [...extras].map(([column, sqls]) => `${sqls[k]} AS "${column}"`);
-  const from = block.from.length ? `FROM ${block.fromSql()}\n` : '';
-  return `SELECT ${[...ids, ...natives].join(',')}\n${from}${whereClause(block.conditions)}`;
+  const select = new Select();
+  const nullId = raw('CAST(NULL AS UINTEGER)');
+  select.columns = [
+    ...names.map((name, i) => sql`${block.bindings.get(name)?.id ?? nullId} AS ${raw(`"id${i}"`)}`),
+    ...[...extras].map(([column, sqls]) => sql`${sqls[k]} AS ${raw(`"${column}"`)}`),
+  ];
+  select.from = block.from;
+  select.where = block.conditions;
+  return select.toSql();
 }
 
 /** UNION ALL of flat blocks, exposed as one derived table `u`; native-value columns are added on demand. */
@@ -83,10 +82,10 @@ function unionRelation(ctx, body) {
     bindings,
     conditions: [],
     nullable: name => bindings.get(name)?.nullable ?? false,
-    // Evaluated lazily: expression compilation registers extra native columns first.
-    get fromSql() {
+    // Rendered late: expression compilation registers extra native columns first.
+    fromItems() {
       const branches = blocks.map((b, k) => branchSelect(b, names, extras, k));
-      return `(${branches.join('UNION ALL\n')}) u`;
+      return [new FromItem(sql`(${join(branches, 'UNION ALL\n')})`, 'u')];
     },
   };
 }

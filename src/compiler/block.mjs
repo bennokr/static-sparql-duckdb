@@ -1,5 +1,7 @@
 import { unsupported } from './errors.mjs';
 import { compileExpression } from './expressions.mjs';
+import { FromItem } from './select.mjs';
+import { raw, sql } from './sql.mjs';
 import { isDescriptorPattern, parseTextSearch, readDescriptor, searchSql } from './text-search.mjs';
 
 /** Merges a second binding of the same variable into the first (typed/plain flags carry over). */
@@ -26,7 +28,7 @@ export class Block {
 
   bind(term, ref) {
     if (term.termType !== 'Variable') {
-      this.conditions.push(`${ref.id}=${this.ctx.termId(term)}`);
+      this.conditions.push(sql`${ref.id}=${this.ctx.termId(term)}`);
       return;
     }
     const old = this.bindings.get(term.value);
@@ -35,7 +37,7 @@ export class Block {
       return;
     }
     if (old.kind === 'score' || ref.kind === 'score') unsupported('Joining computed scores as RDF terms');
-    this.conditions.push(`${old.id}=${ref.id}`);
+    this.conditions.push(sql`${old.id}=${ref.id}`);
     this.bindings.set(term.value, mergeRefs(old, ref));
   }
 
@@ -46,7 +48,7 @@ export class Block {
     }
     if (p.graph.termType !== 'DefaultGraph') unsupported('Named graphs');
     const alias = 't' + this.from.length;
-    const owner = { sql: `triples ${alias}`, alias };
+    const owner = new FromItem(raw('triples'), alias);
     this.from.push(owner);
     const namedPredicate = p.predicate.termType === 'NamedNode' ? p.predicate.value : undefined;
     for (const [key, column] of [
@@ -56,7 +58,7 @@ export class Block {
     ]) {
       const isObject = column === 'o' && namedPredicate !== undefined;
       this.bind(p[key], {
-        id: `${alias}.${column}`,
+        id: raw(`${alias}.${column}`),
         kind: 'term',
         owner,
         typed: isObject ? this.ctx.manifest.typedPredicates[namedPredicate] : undefined,
@@ -81,9 +83,9 @@ export class Block {
 
   addSearch({ query, mode, result, score }) {
     const alias = 'search' + this.from.length;
-    this.from.push({ sql: `(${searchSql(this.ctx, mode, query)}) ${alias}`, alias });
-    this.bind(result, { id: alias + '.id', kind: 'term' });
-    if (score) this.bind(score, { id: alias + '.score', kind: 'score' });
+    this.from.push(new FromItem(sql`(${searchSql(mode, query)})`, alias));
+    this.bind(result, { id: raw(alias + '.id'), kind: 'term' });
+    if (score) this.bind(score, { id: raw(alias + '.score'), kind: 'score' });
   }
 
   /** Walks a join/bgp/filter tree, collecting patterns, services and filters. */
@@ -113,10 +115,6 @@ export class Block {
       if (value.type !== 'boolean') unsupported('Unsupported FILTER effective boolean value');
       this.conditions.push(value.sql);
     }
-  }
-
-  fromSql() {
-    return this.from.map(f => f.sql).join(' CROSS JOIN ');
   }
 }
 

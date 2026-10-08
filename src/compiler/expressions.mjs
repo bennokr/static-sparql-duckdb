@@ -2,10 +2,11 @@ import { XSD } from '../terms.mjs';
 import { unsupported } from './errors.mjs';
 import { expressionKind, isVariable } from './context.mjs';
 import { constantValue, nativeValue } from './native-values.mjs';
+import { raw, sql } from './sql.mjs';
 
 const COMPARISONS = new Set(['=', '!=', '<', '<=', '>', '>=']);
 const SQL_COMPARATOR = { '!=': '<>' };
-const NULL_BOOLEAN = { sql: 'NULL::BOOLEAN', type: 'boolean' };
+const NULL_BOOLEAN = { sql: raw('NULL::BOOLEAN'), type: 'boolean' };
 
 /** Target of an xsd:decimal(...) / xsd:double(...) call, or undefined for any other expression. */
 function castTarget(e) {
@@ -48,18 +49,18 @@ function castExpression(ctx, bindings, e, target) {
   const inner = strArgument(e, target);
   const value = compileExpression(ctx, bindings, inner, true);
   if (value.type !== 'numeric') unsupported(`xsd:${target} cast requires a materialized numeric predicate`);
-  if (target === 'decimal') return numeric(`CAST(${value.sql} AS DECIMAL(38,18))`, 'decimal');
+  if (target === 'decimal') return numeric(sql`CAST(${value.sql} AS DECIMAL(38,18))`, 'decimal');
   const ref = isVariable(inner) ? bindings.get(inner.term.value) : undefined;
   if (ref?.kind === 'term' && value.numericType === 'decimal') {
     // Parse the lexical form: DECIMAL(38,18) -> DOUBLE can be off by an ulp, the string parse is correctly rounded.
     return numeric(lexicalAsDouble(ref), 'double');
   }
-  return numeric(`CAST(${value.sql} AS DOUBLE)`, 'double');
+  return numeric(sql`CAST(${value.sql} AS DOUBLE)`, 'double');
 }
 
-const numeric = (sql, numericType) => ({ sql, type: 'numeric', numericType });
+const numeric = (fragment, numericType) => ({ sql: fragment, type: 'numeric', numericType });
 const lexicalAsDouble = ref =>
-  `TRY_CAST((SELECT json_extract_string(term,'$[1]') FROM terms WHERE id=${ref.id}) AS DOUBLE)`;
+  sql`TRY_CAST((SELECT json_extract_string(term,'$[1]') FROM terms WHERE id=${ref.id}) AS DOUBLE)`;
 
 function operatorExpression(ctx, bindings, e) {
   const op = e.operator;
@@ -67,7 +68,7 @@ function operatorExpression(ctx, bindings, e) {
   if (op === '!') {
     const a = compileExpression(ctx, bindings, e.args[0]);
     if (a.type !== 'boolean') unsupported('Unsupported EBV');
-    return { sql: `NOT (${a.sql})`, type: 'boolean' };
+    return { sql: sql`NOT (${a.sql})`, type: 'boolean' };
   }
   if (COMPARISONS.has(op)) return comparison(ctx, bindings, e);
   return unsupported(`Unsupported expression operator: ${op}`);
@@ -78,7 +79,7 @@ function connective(ctx, bindings, e) {
   const b = compileExpression(ctx, bindings, e.args[1]);
   if (a.type !== 'boolean' || b.type !== 'boolean')
     unsupported('Boolean connective requires boolean expressions');
-  return { sql: `(${a.sql} ${e.operator === '&&' ? 'AND' : 'OR'} ${b.sql})`, type: 'boolean' };
+  return { sql: sql`(${a.sql} ${raw(e.operator === '&&' ? 'AND' : 'OR')} ${b.sql})`, type: 'boolean' };
 }
 
 /** Float/double operands are compared in the wider floating type, as SPARQL numeric promotion requires. */
@@ -96,7 +97,7 @@ function comparison(ctx, bindings, e) {
   const comparator = SQL_COMPARATOR[e.operator] ?? e.operator;
   const promotion = a.type === 'numeric' ? promotedType(a, b) : null;
   const [left, right] = promotion
-    ? [`CAST(${a.sql} AS ${promotion})`, `CAST(${b.sql} AS ${promotion})`]
+    ? [sql`CAST(${a.sql} AS ${raw(promotion)})`, sql`CAST(${b.sql} AS ${raw(promotion)})`]
     : [a.sql, b.sql];
-  return { sql: `(${left} ${comparator} ${right})`, type: 'boolean' };
+  return { sql: sql`(${left} ${raw(comparator)} ${right})`, type: 'boolean' };
 }

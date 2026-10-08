@@ -1,6 +1,7 @@
 import { unsupported, UnsupportedAlgebraError } from './errors.mjs';
 import { expressionKind, isVariable } from './context.mjs';
 import { compileExpression } from './expressions.mjs';
+import { EMPTY, raw, sql } from './sql.mjs';
 
 function mentionedVariables(e, out = new Set()) {
   if (e.term?.termType === 'Variable') out.add(e.term.value);
@@ -18,7 +19,10 @@ function orderValue(ctx, bindings, expression) {
   const ref = isVariable(expression) ? bindings.get(expression.term.value) : undefined;
   // Plain (xsd:string / rdf:langString only) predicates: order by lexical form, i.e. codepoint order as in SPARQL.
   if (ref?.kind === 'term' && !ref.typed && ref.plain) {
-    return { sql: `(SELECT json_extract_string(term,'$[1]') FROM terms WHERE id=${ref.id})`, type: 'string' };
+    return {
+      sql: sql`(SELECT json_extract_string(term,'$[1]') FROM terms WHERE id=${ref.id})`,
+      type: 'string',
+    };
   }
   const value = compileExpression(ctx, bindings, expression);
   if (value.type === 'custom') unsupported('ORDER BY custom datatype requires an explicit cast');
@@ -36,7 +40,8 @@ export function orderKeys(ctx, bindings, expressions) {
       sql: value.sql,
       descending,
       variables: mentionedVariables(inner),
-      collate: value.type === 'string' && collation ? ` COLLATE "${validateCollation(collation)}"` : '',
+      collate:
+        value.type === 'string' && collation ? raw(` COLLATE "${validateCollation(collation)}"`) : EMPTY,
     };
   });
 }

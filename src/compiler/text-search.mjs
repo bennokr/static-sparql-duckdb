@@ -1,5 +1,6 @@
 import { normalizeText, tokens, XSD, TS } from '../terms.mjs';
 import { unsupportedService as unsupported } from './errors.mjs';
+import { join, param, raw, sql } from './sql.mjs';
 
 const TS_NS = TS + '#';
 const ATTRIBUTES = ['query', 'mode', 'result', 'score'];
@@ -75,37 +76,37 @@ export function readDescriptor(patterns, manifest) {
  * SQL returning (id, score) for a search. Keyword mode is the persisted match_bm25 macro in core SQL
  * (no stemming or stopwords), so runtime queries need no second FTS Wasm binary.
  */
-export function searchSql(ctx, mode, query) {
-  return mode === 'keyword' ? keywordSql(ctx, query) : prefixOrFuzzySql(ctx, mode, query);
+export function searchSql(mode, query) {
+  return mode === 'keyword' ? keywordSql(query) : prefixOrFuzzySql(mode, query);
 }
 
-function keywordSql(ctx, query) {
+function keywordSql(query) {
   const words = [...new Set(tokens(query))];
-  if (!words.length) return 'SELECT id,0::DOUBLE AS score FROM search_documents WHERE FALSE';
-  const wordParams = words.map(w => ctx.parameter(w)).join(',');
-  return `SELECT d.name AS id,sum(log((st.num_docs-di.df+0.5)/(di.df+0.5)+1)*
+  if (!words.length) return raw('SELECT id,0::DOUBLE AS score FROM search_documents WHERE FALSE');
+  const wordParams = join(words.map(param), ',');
+  return sql`SELECT d.name AS id,sum(log((st.num_docs-di.df+0.5)/(di.df+0.5)+1)*
     (tf.tf*2.2)/(tf.tf+1.2*(0.25+0.75*d.len/st.avgdl))) AS score
-    FROM (SELECT tt.docid,tt.termid,count(*) AS tf FROM ${FTS}.terms tt
-      JOIN ${FTS}.fields f USING(fieldid)
-      JOIN ${FTS}.dict di USING(termid)
+    FROM (SELECT tt.docid,tt.termid,count(*) AS tf FROM ${raw(FTS)}.terms tt
+      JOIN ${raw(FTS)}.fields f USING(fieldid)
+      JOIN ${raw(FTS)}.dict di USING(termid)
       WHERE f.field='keyword' AND di.term IN (${wordParams}) GROUP BY tt.docid,tt.termid) tf
-    JOIN ${FTS}.docs d USING(docid)
-    JOIN ${FTS}.dict di USING(termid)
-    CROSS JOIN ${FTS}.stats st GROUP BY d.name`;
+    JOIN ${raw(FTS)}.docs d USING(docid)
+    JOIN ${raw(FTS)}.dict di USING(termid)
+    CROSS JOIN ${raw(FTS)}.stats st GROUP BY d.name`;
 }
 
-function prefixOrFuzzySql(ctx, mode, query) {
+function prefixOrFuzzySql(mode, query) {
   const word = tokens(query);
   if (word.length !== 1 || normalizeText(query).trim() !== word[0]) {
     unsupported('Prefix/fuzzy search requires one alphabetic token');
   }
-  const q = ctx.parameter(word[0]);
+  const q = param(word[0]);
   const prefix = mode === 'prefix';
-  const predicate = prefix ? `starts_with(di.term,${q})` : `levenshtein(di.term,${q})<=1`;
-  const scoring = prefix ? `length(${q})::DOUBLE/length(di.term)` : `1.0/(1+levenshtein(di.term,${q}))`;
-  return `SELECT d.name AS id,max(${scoring}) AS score FROM ${FTS}.dict di
-    JOIN ${FTS}.terms tt USING(termid)
-    JOIN ${FTS}.docs d USING(docid)
-    JOIN ${FTS}.fields f USING(fieldid)
-    WHERE f.field='${mode}' AND ${predicate} GROUP BY d.name`;
+  const predicate = prefix ? sql`starts_with(di.term,${q})` : sql`levenshtein(di.term,${q})<=1`;
+  const scoring = prefix ? sql`length(${q})::DOUBLE/length(di.term)` : sql`1.0/(1+levenshtein(di.term,${q}))`;
+  return sql`SELECT d.name AS id,max(${scoring}) AS score FROM ${raw(FTS)}.dict di
+    JOIN ${raw(FTS)}.terms tt USING(termid)
+    JOIN ${raw(FTS)}.docs d USING(docid)
+    JOIN ${raw(FTS)}.fields f USING(fieldid)
+    WHERE f.field='${raw(mode)}' AND ${predicate} GROUP BY d.name`;
 }

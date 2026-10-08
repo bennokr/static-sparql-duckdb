@@ -1,7 +1,9 @@
 import { SqlContext } from './context.mjs';
 import { unsupported } from './errors.mjs';
 import { peelModifiers } from './modifiers.mjs';
-import { buildRelation, whereClause } from './relation.mjs';
+import { buildRelation } from './relation.mjs';
+import { Select } from './select.mjs';
+import { raw, sql } from './sql.mjs';
 import { checkedInteger, orderKeys } from './ordering.mjs';
 
 export { UnsupportedAlgebraError, UnsupportedServiceError } from './errors.mjs';
@@ -17,7 +19,7 @@ function projectionColumns(projection, relation) {
       column: 'c' + index,
       kind: ref.kind,
       nullable: relation.nullable(name),
-      sql: ref.kind === 'score' ? ref.id : `(SELECT term FROM terms WHERE id=${ref.id})`,
+      sql: ref.kind === 'score' ? ref.id : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
     };
   });
 }
@@ -29,43 +31,25 @@ function checkDistinctOrder(distinct, keys, projection) {
   }
 }
 
-function orderBySql(keys, distinct) {
-  const parts = keys.map((k, i) => {
+/** ORDER BY terms; under DISTINCT the keys are select-list columns `oN`, otherwise the key expressions. */
+function orderTerms(keys, distinct) {
+  return keys.map((k, i) => {
     const direction = k.descending ? 'DESC NULLS LAST' : 'ASC NULLS FIRST';
-    return `${distinct ? `"o${i}"` : k.sql}${k.collate} ${direction}`;
+    return sql`${distinct ? raw(`"o${i}"`) : k.sql}${k.collate} ${raw(direction)}`;
   });
-  return parts.length ? `ORDER BY ${parts.join(',')}\n` : '';
 }
 
-function renderSelect({ columns, keys, relation, distinct, limit, offset }) {
-  const sortColumns = distinct ? keys.map((k, i) => `${k.sql} AS "o${i}"`) : [];
-  const selectList = [...columns.map(c => `${c.sql} AS ${quote(c.column)}`), ...sortColumns];
-  const from = relation.fromSql ? `FROM ${relation.fromSql}\n` : '';
-  return (
-    `SELECT ${distinct ? 'DISTINCT ' : ''}${selectList.join(',') || '1 AS __unit'}\n` +
-    from +
-    whereClause(relation.conditions) +
-    orderBySql(keys, distinct) +
-    (limit !== undefined ? `LIMIT ${checkedInteger(limit)}\n` : '') +
-    (offset ? `OFFSET ${checkedInteger(offset)}\n` : '')
-  );
-}
-
-/**
- * Type-error branches may discard expressions and their constants, so bind only the parameters present in
- * the final SQL, renumbered contiguously.
- */
-function renumberParameters(sql, params) {
-  const renumbered = new Map();
-  const used = [];
-  const text = sql.replace(/\$(\d+)\b/g, (_, index) => {
-    if (!renumbered.has(index)) {
-      used.push(params[Number(index) - 1]);
-      renumbered.set(index, used.length);
-    }
-    return '$' + renumbered.get(index);
-  });
-  return { sql: text, params: used };
+function buildSelect({ columns, keys, relation, distinct, limit, offset }) {
+  const select = new Select();
+  select.distinct = distinct;
+  select.columns = columns.map(c => sql`${c.sql} AS ${raw(quote(c.column))}`);
+  if (distinct) select.columns.push(...keys.map((k, i) => sql`${k.sql} AS ${raw(`"o${i}"`)}`));
+  select.from = relation.fromItems();
+  select.where = relation.conditions;
+  select.orderBy = orderTerms(keys, distinct);
+  select.limit = limit === undefined ? undefined : checkedInteger(limit);
+  select.offset = offset ? checkedInteger(offset) : 0;
+  return select;
 }
 
 /**
@@ -81,7 +65,12 @@ export function compile(operation, manifest, options = {}) {
   const projection = declared ?? [...relation.bindings.keys()];
   const columns = projectionColumns(projection, relation);
   checkDistinctOrder(distinct, keys, projection);
-  const rendered = renderSelect({ columns, keys, relation, distinct, limit, offset });
-  const { sql, params } = renumberParameters(rendered, ctx.params);
-  return { sql, params, columns, variables: projection, nativeJoins: ctx.nativeJoins };
+  const statement = buildSelect({ columns, keys, relation, distinct, limit, offset }).toSql();
+  return {
+    sql: statement.text,
+    params: statement.params,
+    columns,
+    variables: projection,
+    nativeJoins: ctx.nativeJoins,
+  };
 }

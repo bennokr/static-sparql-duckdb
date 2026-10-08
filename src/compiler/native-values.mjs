@@ -1,5 +1,6 @@
 import { XSD } from '../terms.mjs';
 import { unsupported } from './errors.mjs';
+import { param, raw, sql } from './sql.mjs';
 
 const KIND_BY_TABLE = {
   numeric_values: 'numeric',
@@ -37,10 +38,8 @@ function requireTyped(ref) {
 
 /** Joins the typed value table onto the triple pattern that produced `ref` (once per ref). */
 function joinTypedTable(ctx, ref) {
-  const alias = 'v' + ctx.nativeJoins++;
-  const owner = ref.owner.alias;
-  ref.owner.sql += ` LEFT JOIN ${ref.typed.table} ${alias} ON ${alias}.s=${owner}.s AND ${alias}.p=${owner}.p AND ${alias}.o=${owner}.o`;
-  ref.valueSql = alias + '.value';
+  const alias = ref.owner.leftJoinTriple(ref.typed.table, 'v' + ctx.nativeJoins++);
+  ref.valueSql = raw(alias + '.value');
 }
 
 /**
@@ -64,7 +63,7 @@ function numericConstant(ctx, term, local) {
   if (!NUMERIC_LEXICAL.test(term.value)) unsupported('Invalid numeric filter literal');
   const sqlType = { decimal: 'DECIMAL(38,18)', float: 'DOUBLE', double: 'DOUBLE' }[local] ?? 'HUGEINT';
   const numericType = ['float', 'double', 'decimal'].includes(local) ? local : 'integer';
-  return { sql: `CAST(${ctx.parameter(term.value)} AS ${sqlType})`, type: 'numeric', numericType };
+  return { sql: sql`CAST(${param(term.value)} AS ${raw(sqlType)})`, type: 'numeric', numericType };
 }
 
 function temporalConstant(ctx, term, local) {
@@ -72,7 +71,7 @@ function temporalConstant(ctx, term, local) {
   if (!(isDate ? DATE_LEXICAL : DATETIME_LEXICAL).test(term.value)) {
     unsupported('Timezone-bearing temporal comparisons');
   }
-  return { sql: `TRY_CAST(${ctx.parameter(term.value)} AS ${isDate ? 'DATE' : 'TIMESTAMP'})`, type: local };
+  return { sql: sql`TRY_CAST(${param(term.value)} AS ${raw(isDate ? 'DATE' : 'TIMESTAMP')})`, type: local };
 }
 
 /** A constant term in an expression: an RDF term (dictionary id) or a native literal. */
@@ -82,7 +81,6 @@ export function constantValue(ctx, term) {
   const local = datatype.startsWith(XSD) ? datatype.slice(XSD.length) : '';
   if (NUMERIC_LOCAL_NAMES.has(local)) return numericConstant(ctx, term, local);
   if (local === 'date' || local === 'dateTime') return temporalConstant(ctx, term, local);
-  if (local === 'boolean')
-    return { sql: `TRY_CAST(${ctx.parameter(term.value)} AS BOOLEAN)`, type: 'boolean' };
+  if (local === 'boolean') return { sql: sql`TRY_CAST(${param(term.value)} AS BOOLEAN)`, type: 'boolean' };
   return unsupported('Unsupported filter literal datatype');
 }
