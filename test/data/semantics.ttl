@@ -1,0 +1,41 @@
+@prefix ex: <urn:ex:> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix rev: <http://purl.org/stuff/rev#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:camera rdfs:label "Camera portable"@en, "Caméra"@fr;
+  rdfs:comment "portable high quality camera";
+  bsbm:productPropertyNumeric1 "0100"^^xsd:integer;
+  bsbm:productFeature ex:feature1, ex:feature2; ex:active true .
+ex:camera rdfs:label "Camera portable"@en .
+ex:camcorder rdfs:label "Camcorder"; rdfs:comment "portable high quality";
+  bsbm:productPropertyNumeric1 200; bsbm:productFeature ex:feature1; ex:active false .
+ex:excluded rdfs:label "Bag"; rdfs:comment "camera portable high quality";
+  bsbm:productPropertyNumeric1 500; bsbm:productFeature ex:feature1 .
+ex:outOfRange rdfs:label "Camera expensive"; bsbm:productPropertyNumeric1 600 .
+ex:exactA ex:big "9007199254740992"^^xsd:integer .
+ex:exactB ex:big "9007199254740993"^^xsd:integer .
+ex:lexA ex:value "01"^^xsd:integer .
+ex:lexB ex:value "1"^^xsd:integer .
+ex:float ex:floatValue "16777217"^^xsd:float .
+ex:double ex:doubleValue "0.125"^^xsd:double .
+ex:literal ex:payload "x' OR TRUE --"; ex:quote "a\"b\\c\nline"; ex:empty "" .
+ex:self ex:link ex:self .
+ex:other ex:link ex:self .
+_:thing ex:payload "blank" .
+ex:offer1 bsbm:product ex:camera; bsbm:vendor ex:vendor;
+  bsbm:price "19.99"^^xsd:decimal; bsbm:deliveryDays 2;
+  bsbm:validFrom "2008-01-01"^^xsd:date; bsbm:validTo "2008-12-31"^^xsd:date .
+ex:offer2 bsbm:product ex:camcorder; bsbm:vendor ex:vendor;
+  bsbm:price "99.99"^^xsd:decimal; bsbm:deliveryDays 3;
+  bsbm:validFrom "2008-06-01"^^xsd:date; bsbm:validTo "2008-06-01"^^xsd:date .
+ex:offer3 bsbm:product ex:excluded; bsbm:vendor ex:vendor;
+  bsbm:price "100.00"^^xsd:decimal; bsbm:deliveryDays 1;
+  bsbm:validFrom "2008-01-01"^^xsd:date; bsbm:validTo "2008-12-31"^^xsd:date .
+ex:review1 dc:title "Camera review"; rev:text "excellent quality";
+  bsbm:rating1 5; bsbm:reviewDate "2007-01-01"^^xsd:date .
+ex:review2 dc:title "Camcorder review"; rev:text "excellent quality";
+  bsbm:rating1 3; bsbm:reviewDate "2007-01-01"^^xsd:date .
+ex:review3 dc:title "Bad review"; rev:text "excellent quality";
+  bsbm:rating1 5; bsbm:reviewDate "2006-12-31"^^xsd:date .

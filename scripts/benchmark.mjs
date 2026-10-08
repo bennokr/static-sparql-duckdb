@@ -1,44 +1,107 @@
-import { readFile,writeFile } from 'node:fs/promises';
+// Times each BSBM workload on native DuckDB, DuckDB-Wasm and a plain Comunica RDF/JS reference.
+import { readFile, writeFile } from 'node:fs/promises';
 import { QueryEngine } from '@comunica/query-sparql';
 import assert from 'node:assert/strict';
-import { openGraph,storeFromFile } from '../test/helpers.mjs';
-import { substituteSearchWithValues,scoreBag } from '../test/search-oracle.mjs';
-import { executeWithComunica,DuckDBQuerySource } from '../src/query-source.mjs';
+import { openGraph, storeFromFile } from '../test/helpers.mjs';
+import { substituteSearchWithValues, scoreBag } from '../test/search-oracle.mjs';
+import { executeWithComunica, DuckDBQuerySource } from '../src/query-source.mjs';
 import { openWasm } from '../src/wasm-node.mjs';
-const repetitions=Number(process.argv[2]??5);
-if(!Number.isInteger(repetitions)||repetitions<1)throw new Error('Repetitions must be positive');
-const validation=JSON.parse(await readFile('results/bsbm-32-validation.json'));
-const graph=await openGraph('build/graph.duckdb'),wasm=await openWasm({path:'build/graph.duckdb'});
-const store=await storeFromFile('fixtures/bsbm-32.nt');
-const wasmSource=new DuckDBQuerySource(wasm,graph.manifest);
-const nativeEngine=new QueryEngine(),wasmEngine=new QueryEngine(),referenceEngine=new QueryEngine();
-const results=[];const plans=[];
+
+const repetitions = Number(process.argv[2] ?? 5);
+if (!Number.isInteger(repetitions) || repetitions < 1) throw new Error('Repetitions must be positive');
+
 function summarize(samples) {
-  const sorted=[...samples].sort((a,b)=>a-b);
-  return {medianMs:sorted[Math.floor(sorted.length/2)],minMs:sorted[0],maxMs:sorted.at(-1),samplesMs:samples};
+  const sorted = [...samples].sort((a, b) => a - b);
+  return {
+    medianMs: sorted[Math.floor(sorted.length / 2)],
+    minMs: sorted[0],
+    maxMs: sorted.at(-1),
+    samplesMs: samples,
+  };
 }
-try {
-  for(const workload of validation.workloads) {
-    const referenceQuery=substituteSearchWithValues(workload.query,store,graph.manifest);
-    const samples={native:[],wasm:[],comunicaReference:[],nativeSQL:[],wasmSQL:[]};
-    for(let i=-1;i<repetitions;i++) {
-      let start=performance.now();
-      const nativeRows=await executeWithComunica(workload.query,graph.source,nativeEngine);
-      const nativeMs=performance.now()-start;
-      start=performance.now();
-      const wasmRows=await executeWithComunica(workload.query,wasmSource,wasmEngine);
-      const wasmMs=performance.now()-start;
-      start=performance.now();
-      const referenceRows=await (await referenceEngine.queryBindings(referenceQuery,{sources:[store]})).toArray();
-      const referenceMs=performance.now()-start;
-      assert.deepEqual(scoreBag(nativeRows),workload.expected);assert.deepEqual(scoreBag(wasmRows),workload.expected);assert.deepEqual(scoreBag(referenceRows),workload.expected);
-      if(i>=0) {samples.native.push(nativeMs);samples.wasm.push(wasmMs);samples.comunicaReference.push(referenceMs);samples.nativeSQL.push(graph.source.calls.at(-1).elapsedMs);samples.wasmSQL.push(wasmSource.calls.at(-1).elapsedMs);}
+
+async function timed(fn) {
+  const start = performance.now();
+  const value = await fn();
+  return [value, performance.now() - start];
+}
+
+/** One timed round of a workload on all three engines; every answer is checked against the expected bag. */
+async function round(workload, referenceQuery, env) {
+  const { graph, wasmSource, store, engines } = env;
+  const [native, nativeMs] = await timed(() =>
+    executeWithComunica(workload.query, graph.source, engines.native),
+  );
+  const [wasm, wasmMs] = await timed(() => executeWithComunica(workload.query, wasmSource, engines.wasm));
+  const [reference, referenceMs] = await timed(async () =>
+    (await engines.reference.queryBindings(referenceQuery, { sources: [store] })).toArray(),
+  );
+  for (const rows of [native, wasm, reference]) assert.deepEqual(scoreBag(rows), workload.expected);
+  return {
+    native: nativeMs,
+    wasm: wasmMs,
+    comunicaReference: referenceMs,
+    nativeSQL: graph.source.calls.at(-1).elapsedMs,
+    wasmSQL: wasmSource.calls.at(-1).elapsedMs,
+  };
+}
+
+async function benchmark(workload, env) {
+  const referenceQuery = substituteSearchWithValues(workload.query, env.store, env.graph.manifest);
+  await round(workload, referenceQuery, env); // warm-up
+  const samples = {};
+  for (let i = 0; i < repetitions; i++) {
+    for (const [name, ms] of Object.entries(await round(workload, referenceQuery, env))) {
+      (samples[name] ??= []).push(ms);
     }
-    const result={name:workload.name,rows:workload.rows,...Object.fromEntries(Object.entries(samples).map(([k,v])=>[k,summarize(v)]))};results.push(result);
-    const call=graph.source.calls.at(-1);
-    plans.push({name:workload.name,query:workload.query,sql:call.sql,params:call.params,explain:await graph.db.query('EXPLAIN '+call.sql,call.params)});
-    console.log(JSON.stringify({name:result.name,rows:result.rows,nativeMs:result.native.medianMs,wasmMs:result.wasm.medianMs,referenceMs:result.comunicaReference.medianMs}));
   }
-  await writeFile('results/benchmark.json',JSON.stringify({node:process.version,wasm:wasm.db.getVersion(),repetitions,warmupRuns:1,wasmInput:'local file buffer; no HTTP latency',reference:'Comunica RDF/JS source; text candidates and scores precomputed by independent RDF oracle (search time excluded)',results},null,2)+'\n');
-  await writeFile('results/sql-plans.json',JSON.stringify(plans,null,2)+'\n');
-} finally {wasm.close();graph.db.close();}
+  return Object.fromEntries(Object.entries(samples).map(([k, v]) => [k, summarize(v)]));
+}
+
+async function main() {
+  const validation = JSON.parse(await readFile('results/bsbm-32-validation.json'));
+  const graph = await openGraph('build/graph.duckdb');
+  const wasm = await openWasm({ path: 'build/graph.duckdb' });
+  const env = {
+    graph,
+    store: await storeFromFile('fixtures/bsbm-32.nt'),
+    wasmSource: new DuckDBQuerySource(wasm, graph.manifest),
+    engines: { native: new QueryEngine(), wasm: new QueryEngine(), reference: new QueryEngine() },
+  };
+  const results = [];
+  const plans = [];
+  try {
+    for (const workload of validation.workloads) {
+      const timings = await benchmark(workload, env);
+      results.push({ name: workload.name, rows: workload.rows, ...timings });
+      const call = graph.source.calls.at(-1);
+      const explain = await graph.db.query('EXPLAIN ' + call.sql, call.params);
+      plans.push({ name: workload.name, query: workload.query, sql: call.sql, params: call.params, explain });
+      console.log(
+        JSON.stringify({
+          name: workload.name,
+          rows: workload.rows,
+          nativeMs: timings.native.medianMs,
+          wasmMs: timings.wasm.medianMs,
+          referenceMs: timings.comunicaReference.medianMs,
+        }),
+      );
+    }
+    const header = {
+      node: process.version,
+      wasm: wasm.db.getVersion(),
+      repetitions,
+      warmupRuns: 1,
+      wasmInput: 'local file buffer; no HTTP latency',
+      reference:
+        'Comunica RDF/JS source; text candidates and scores precomputed by an independent RDF oracle (search time excluded)',
+    };
+    await writeFile('results/benchmark.json', JSON.stringify({ ...header, results }, null, 2) + '\n');
+    await writeFile('results/sql-plans.json', JSON.stringify(plans, null, 2) + '\n');
+  } finally {
+    wasm.close();
+    graph.db.close();
+  }
+}
+
+await main();

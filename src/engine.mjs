@@ -1,5 +1,6 @@
 import { QueryEngine } from '@comunica/query-sparql';
 import { DuckDBQuerySource, sourceContext } from './query-source.mjs';
+import { localizeTextSearch } from './text-search-syntax.mjs';
 
 // Runtime-independent core. Use StaticRdfEngine.create() from the package entry point
 // (src/index.node.mjs or src/index.browser.mjs), which opens the database for the current runtime.
@@ -17,6 +18,15 @@ export class StaticRdfEngine {
     return new this(executor, JSON.parse(rows[0].value), options);
   }
   /** Returns a Comunica BindingsStream (RDF/JS terms). */
-  queryBindings(sparql) { return this.comunica.queryBindings(sparql, this.context); }
-  async close() { await this.executor.close?.(); }
+  queryBindings(sparql) {
+    return this.comunica.queryBindings(localizeTextSearch(sparql), this.context);
+  }
+  /** Returns a Comunica quad stream for CONSTRUCT and DESCRIBE queries. */
+  queryQuads(sparql) {
+    return this.comunica.queryQuads(localizeTextSearch(sparql), this.context);
+  }
+
+  async close() {
+    await this.executor.close?.();
+  }
 }

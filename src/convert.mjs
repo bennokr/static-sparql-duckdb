@@ -4,126 +4,238 @@ import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { openNative } from './native.mjs';
 import { encodeTerm, XSD } from './terms.mjs';
+import { typedTableSpecs } from './typed-tables.mjs';
 
+const SEARCH_MODES = ['keyword', 'prefix', 'fuzzy'];
+const FILTER_KINDS = ['numeric', 'integer', 'date', 'boolean'];
+const RDF_LANG_STRING = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString';
+
+/** Expands prefixed names in a conversion config into full IRIs. */
 export function expandConfig(config) {
-  const expand = p => {
-    if (p.startsWith('xsd:')) return XSD + p.slice(4);
-    const [prefix, ...rest] = p.split(':');
-    return config.prefixes?.[prefix] ? config.prefixes[prefix] + rest.join(':') : p;
+  const expand = name => {
+    if (name.startsWith('xsd:')) return XSD + name.slice(4);
+    const [prefix, ...rest] = name.split(':');
+    return config.prefixes?.[prefix] ? config.prefixes[prefix] + rest.join(':') : name;
   };
+  const expandAll = (group, kinds) =>
+    Object.fromEntries(kinds.map(kind => [kind, (group?.[kind] ?? []).map(expand)]));
   return {
-    search: Object.fromEntries(['keyword', 'prefix', 'fuzzy'].map(m => [m, (config.search?.[m] ?? []).map(expand)])),
-    filters: Object.fromEntries(['numeric', 'integer', 'date', 'boolean'].map(m => [m, (config.filters?.[m] ?? []).map(expand)])),
-    datatypeMappings: Object.fromEntries(Object.entries(config.datatypeMappings ?? {}).map(([a,b]) => [expand(a),expand(b)])),
+    search: expandAll(config.search, SEARCH_MODES),
+    filters: expandAll(config.filters, FILTER_KINDS),
+    datatypeMappings: Object.fromEntries(
+      Object.entries(config.datatypeMappings ?? {}).map(([from, to]) => [expand(from), expand(to)]),
+    ),
   };
 }
-const sqlString = s => "'" + s.replaceAll("'", "''") + "'";
-const integerTypes = ['integer','int','long','short','byte','nonNegativeInteger','positiveInteger','nonPositiveInteger','negativeInteger','unsignedInt','unsignedShort','unsignedByte'];
+
+// Lookup is by md5 hash instead of UNIQUE(term): a string ART index costs ~3x the table itself. Rows are written
+// ordered by h, so equality on h prunes via zonemaps; PRIMARY KEY(id) serves id -> term decoding.
+const SCHEMA = `
+  CREATE TABLE terms(id UINTEGER PRIMARY KEY, term VARCHAR NOT NULL, h UBIGINT NOT NULL);
+  CREATE TEMP TABLE terms_raw(id UINTEGER, term VARCHAR);
+  CREATE TABLE triples(s UINTEGER NOT NULL, p UINTEGER NOT NULL, o UINTEGER NOT NULL);
+  CREATE TEMP TABLE term_meta(id UINTEGER, lexical VARCHAR, datatype VARCHAR, language VARCHAR);
+  CREATE TABLE search_documents(id UINTEGER PRIMARY KEY, keyword VARCHAR, prefix VARCHAR, fuzzy VARCHAR);
+  CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR);`;
+
+/** Assigns dictionary ids to terms while streaming them into the raw tables. */
+class Dictionary {
+  constructor() {
+    this.ids = new Map();
+    this.terms = new Map();
+  }
+
+  async open(connection) {
+    this.raw = await connection.createAppender('terms_raw');
+    this.meta = await connection.createAppender('term_meta');
+  }
+
+  idOf(term) {
+    const key = encodeTerm(term);
+    if (!this.ids.has(key)) this.add(key, term);
+    return this.ids.get(key);
+  }
+
+  add(key, term) {
+    const id = this.ids.size + 1;
+    this.ids.set(key, id);
+    this.terms.set(id, term);
+    this.raw.appendUInteger(id);
+    this.raw.appendVarchar(key);
+    this.raw.endRow();
+    this.meta.appendUInteger(id);
+    this.meta.appendVarchar(term.value);
+    this.meta.appendVarchar(term.datatype?.value ?? '');
+    this.meta.appendVarchar(term.language ?? '');
+    this.meta.endRow();
+  }
+
+  predicateIds(iris) {
+    return iris.map(iri => this.ids.get(encodeTerm({ termType: 'NamedNode', value: iri }))).filter(Boolean);
+  }
+
+  close() {
+    this.raw.closeSync();
+    this.meta.closeSync();
+  }
+}
+
+/** Streams the quads into `triples` (as a set) and returns the number of duplicates dropped. */
+async function loadTriples(db, quads, dictionary) {
+  const appender = await db.connection.createAppender('triples');
+  const seen = new Set();
+  let duplicates = 0;
+  for (const q of quads) {
+    if (q.graph.termType !== 'DefaultGraph') throw new Error('Only the default graph is supported');
+    const row = [dictionary.idOf(q.subject), dictionary.idOf(q.predicate), dictionary.idOf(q.object)];
+    const key = row.join(',');
+    if (seen.has(key)) duplicates++;
+    else {
+      seen.add(key);
+      row.forEach(n => appender.appendUInteger(n));
+      appender.endRow();
+    }
+  }
+  appender.closeSync();
+  return duplicates;
+}
+
+async function sortTables(db) {
+  await db.exec(
+    'INSERT INTO terms SELECT id, term, md5_number_lower(term) AS h FROM terms_raw ORDER BY h; DROP TABLE terms_raw;',
+  );
+  await db.exec(
+    'CREATE TABLE sorted_triples AS SELECT * FROM triples ORDER BY p,s,o; DROP TABLE triples; ALTER TABLE sorted_triples RENAME TO triples;',
+  );
+}
+
+async function buildSearchDocuments(db, dictionary, search) {
+  const ids = iris => dictionary.predicateIds(iris).join(',') || '0';
+  const field = iris => `string_agg(m.lexical, ' ' ORDER BY t.p,t.o) FILTER(WHERE p IN (${ids(iris)}))`;
+  const all = SEARCH_MODES.flatMap(mode => search[mode]);
+  await db.exec(`INSERT INTO search_documents SELECT s,
+    ${SEARCH_MODES.map(mode => field(search[mode])).join(',\n    ')}
+    FROM triples t JOIN term_meta m ON m.id=t.o
+    WHERE m.datatype<>'' AND p IN (${ids(all)}) GROUP BY s;`);
+  // One FTS schema for all fields; per-mode eligibility stays in the manifest.
+  await db.exec(
+    "PRAGMA create_fts_index('search_documents','id','keyword','prefix','fuzzy',stemmer='none',stopwords='none');",
+  );
+}
+
+/** Describes one predicate's typed table: its datatypes and whether every object made it in. */
+async function describePredicate(db, spec, row) {
+  const datatypes = await db.query(
+    `SELECT DISTINCT m.datatype FROM ${spec.table} v JOIN term_meta m ON m.id=v.o WHERE v.p=?`,
+    [row.p],
+  );
+  const total = await db.query('SELECT count(*) AS n FROM triples WHERE p=?', [row.p]);
+  const totalObjects = Number(total[0].n);
+  const count = Number(row.count);
+  return {
+    table: spec.table,
+    sqlType: spec.type,
+    datatypes: datatypes.map(r => r.datatype),
+    count,
+    totalObjects,
+    complete: count === totalObjects,
+  };
+}
+
+async function buildTypedTables(db, dictionary, expanded) {
+  const ids = iris => dictionary.predicateIds(iris).join(',') || '0';
+  const typedPredicates = {};
+  for (const spec of typedTableSpecs(expanded)) {
+    await db.exec(`CREATE TABLE ${spec.table}(s UINTEGER, p UINTEGER, o UINTEGER, value ${spec.type});
+      INSERT INTO ${spec.table} SELECT t.s,t.p,t.o,${spec.value} FROM triples t JOIN term_meta m ON m.id=t.o
+      WHERE p IN (${ids(spec.predicates)}) AND (${spec.valid}) AND ${spec.value} IS NOT NULL ORDER BY t.p,${spec.value},t.s;`);
+    for (const row of await db.query(`SELECT p,count(*) AS count FROM ${spec.table} GROUP BY p`)) {
+      const iri = dictionary.terms.get(row.p).value;
+      if (typedPredicates[iri]) throw new Error(`Mixed native types for ${iri}`);
+      typedPredicates[iri] = await describePredicate(db, spec, row);
+    }
+  }
+  return typedPredicates;
+}
+
+/** Predicates whose objects are all xsd:string / rdf:langString literals: the compiler may ORDER BY their text. */
+async function findStringPredicates(db, dictionary) {
+  const rows = await db.query(`SELECT t.p FROM triples t JOIN term_meta m ON m.id=t.o GROUP BY t.p
+    HAVING bool_and(m.datatype IN ('${XSD}string','${RDF_LANG_STRING}'))`);
+  return rows.map(r => dictionary.terms.get(r.p).value).sort();
+}
+
+async function countRows(db, tables) {
+  const counts = {};
+  for (const table of tables)
+    counts[table] = Number((await db.query(`SELECT count(*) AS n FROM ${table}`))[0].n);
+  return counts;
+}
+
+async function prepareOutput(output) {
+  await mkdir(dirname(resolve(output)), { recursive: true });
+  await unlink(output).catch(e => {
+    if (e.code !== 'ENOENT') throw e;
+  });
+}
+
+async function writeDatabase(db, { quads, expanded, bytes }) {
+  const dictionary = new Dictionary();
+  await dictionary.open(db.connection);
+  const duplicateTriples = await loadTriples(db, quads, dictionary);
+  dictionary.close();
+  await sortTables(db);
+  await buildSearchDocuments(db, dictionary, expanded.search);
+  const typedPredicates = await buildTypedTables(db, dictionary, expanded);
+  const tables = ['terms', 'triples', 'search_documents', ...typedTableSpecs(expanded).map(s => s.table)];
+  const manifest = {
+    schemaVersion: 2,
+    config: expanded,
+    typedPredicates,
+    stringPredicates: await findStringPredicates(db, dictionary),
+    counts: await countRows(db, tables),
+    duplicateTriples,
+    inputSha256: createHash('sha256').update(bytes).digest('hex'),
+    searchSemantics: {
+      keyword: 'BM25 OR tokens; no stemming/stopwords',
+      prefix: 'single normalized token prefix',
+      fuzzy: 'single normalized token; Levenshtein distance <= 1',
+    },
+    nativeDuckdb: (await db.query('SELECT version() AS v'))[0].v,
+  };
+  await db.connection.run('INSERT INTO metadata VALUES (?,?)', ['manifest', JSON.stringify(manifest)]);
+  return manifest;
+}
+
+/**
+ * Converts an N-Triples/Turtle file into a static, read-only DuckDB database.
+ * `config` selects the predicates that get search indexes and typed value tables (see config/bsbm.json).
+ */
 export async function convert({ input, output, config }) {
   const started = performance.now();
   const bytes = await readFile(input);
-  const rdf = new Parser({ format: input.endsWith('.ttl') ? 'Turtle' : 'N-Triples', blankNodePrefix: '' }).parse(bytes.toString());
-  const expanded = expandConfig(config);
-  await mkdir(dirname(resolve(output)), { recursive: true });
-  await unlink(output).catch(e => { if (e.code !== 'ENOENT') throw e; });
-  const db = await openNative(output,false,{default_block_size:String(config.blockSize ?? 65536),storage_compatibility_version:config.storageVersion ?? 'latest'});
-  let committed = false;
+  const format = input.endsWith('.ttl') ? 'Turtle' : 'N-Triples';
+  const quads = new Parser({ format, blankNodePrefix: '' }).parse(bytes.toString());
+  await prepareOutput(output);
+  const db = await openNative(output, false, {
+    default_block_size: String(config.blockSize ?? 65536),
+    storage_compatibility_version: config.storageVersion ?? 'latest',
+  });
   try {
     await db.exec('INSTALL fts; LOAD fts; BEGIN;');
-    await db.exec(`-- Lookup by md5 hash instead of UNIQUE(term): a string ART index costs ~3x the table itself. Rows are written
-      -- ordered by h, so equality on h prunes via zonemaps; PRIMARY KEY(id) serves id -> term decoding.
-      CREATE TABLE terms(id UINTEGER PRIMARY KEY, term VARCHAR NOT NULL, h UBIGINT NOT NULL);
-      CREATE TEMP TABLE terms_raw(id UINTEGER, term VARCHAR);
-      CREATE TABLE triples(s UINTEGER NOT NULL, p UINTEGER NOT NULL, o UINTEGER NOT NULL);
-      CREATE TEMP TABLE term_meta(id UINTEGER, lexical VARCHAR, datatype VARCHAR, language VARCHAR);
-      CREATE TABLE search_documents(id UINTEGER PRIMARY KEY, keyword VARCHAR, prefix VARCHAR, fuzzy VARCHAR);
-      CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR);`);
-    const ta = await db.connection.createAppender('terms_raw');
-    const ma = await db.connection.createAppender('term_meta');
-    const qa = await db.connection.createAppender('triples');
-    const ids = new Map(); const terms = new Map(); const seen = new Set();
-    const id = term => {
-      const key = encodeTerm(term);
-      if (!ids.has(key)) {
-        const value = ids.size + 1;
-        ids.set(key, value); terms.set(value, term);
-        ta.appendUInteger(value); ta.appendVarchar(key); ta.endRow();
-        ma.appendUInteger(value); ma.appendVarchar(term.value);
-        ma.appendVarchar(term.datatype?.value ?? ''); ma.appendVarchar(term.language ?? ''); ma.endRow();
-      }
-      return ids.get(key);
-    };
-    let duplicateTriples = 0;
-    for (const q of rdf) {
-      if (q.graph.termType !== 'DefaultGraph') throw new Error('Sprint 1 supports one default graph only');
-      const row = [id(q.subject), id(q.predicate), id(q.object)];
-      const key = row.join(',');
-      if (seen.has(key)) { duplicateTriples++; continue; }
-      seen.add(key); for (const n of row) qa.appendUInteger(n); qa.endRow();
-    }
-    ta.closeSync(); ma.closeSync(); qa.closeSync();
-    await db.exec('INSERT INTO terms SELECT id, term, md5_number_lower(term) AS h FROM terms_raw ORDER BY h; DROP TABLE terms_raw;');
-    await db.exec('CREATE TABLE sorted_triples AS SELECT * FROM triples ORDER BY p,s,o; DROP TABLE triples; ALTER TABLE sorted_triples RENAME TO triples;');
-    const predicateIds = list => list.map(p => ids.get(JSON.stringify(['N', p]))).filter(Boolean);
-    const eligible = list => predicateIds(list).join(',') || '0';
-    await db.exec(`INSERT INTO search_documents SELECT s,
-      string_agg(m.lexical, ' ' ORDER BY t.p,t.o) FILTER(WHERE p IN (${eligible(expanded.search.keyword)})),
-      string_agg(m.lexical, ' ' ORDER BY t.p,t.o) FILTER(WHERE p IN (${eligible(expanded.search.prefix)})),
-      string_agg(m.lexical, ' ' ORDER BY t.p,t.o) FILTER(WHERE p IN (${eligible(expanded.search.fuzzy)}))
-      FROM triples t JOIN term_meta m ON m.id=t.o
-      WHERE m.datatype<>'' AND p IN (${eligible([...expanded.search.keyword,...expanded.search.prefix,...expanded.search.fuzzy])}) GROUP BY s;`);
-    const numeric = [...expanded.filters.numeric, ...expanded.filters.integer];
-    const specs = [
-      ['numeric_values', 'DOUBLE', numeric, `m.datatype IN ('${XSD}double','${XSD}float') AND regexp_full_match(m.lexical,'[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?')`],
-      ['integer_values', 'BIGINT', numeric, `m.datatype IN (${integerTypes.map(t => sqlString(XSD+t)).join(',')}) AND regexp_full_match(m.lexical,'[+-]?[0-9]+') AND
-        CASE m.datatype
-          WHEN '${XSD}int' THEN TRY_CAST(m.lexical AS BIGINT) BETWEEN -2147483648 AND 2147483647
-          WHEN '${XSD}short' THEN TRY_CAST(m.lexical AS BIGINT) BETWEEN -32768 AND 32767
-          WHEN '${XSD}byte' THEN TRY_CAST(m.lexical AS BIGINT) BETWEEN -128 AND 127
-          WHEN '${XSD}unsignedInt' THEN TRY_CAST(m.lexical AS BIGINT) BETWEEN 0 AND 4294967295
-          WHEN '${XSD}unsignedShort' THEN TRY_CAST(m.lexical AS BIGINT) BETWEEN 0 AND 65535
-          WHEN '${XSD}unsignedByte' THEN TRY_CAST(m.lexical AS BIGINT) BETWEEN 0 AND 255
-          WHEN '${XSD}positiveInteger' THEN TRY_CAST(m.lexical AS BIGINT)>0
-          WHEN '${XSD}negativeInteger' THEN TRY_CAST(m.lexical AS BIGINT)<0
-          WHEN '${XSD}nonPositiveInteger' THEN TRY_CAST(m.lexical AS BIGINT)<=0
-          WHEN '${XSD}nonNegativeInteger' THEN TRY_CAST(m.lexical AS BIGINT)>=0
-          ELSE TRUE END`],
-      ['decimal_values', 'DECIMAL(38,18)', expanded.filters.numeric, `m.datatype IN (${[XSD+'decimal',...Object.entries(expanded.datatypeMappings).filter(([,v])=>v===XSD+'decimal').map(([k])=>k)].map(sqlString).join(',')}) AND regexp_full_match(m.lexical,'[+-]?([0-9]{1,20}(\\.[0-9]{0,18})?|\\.[0-9]{1,18})')`],
-      ['date_values', 'DATE', expanded.filters.date, `m.datatype='${XSD}date' AND regexp_full_match(m.lexical,'[0-9]{4}-[0-9]{2}-[0-9]{2}')`],
-      ['time_values', 'TIMESTAMP', expanded.filters.date, `m.datatype='${XSD}dateTime' AND regexp_full_match(m.lexical,'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?')`],
-      ['boolean_values', 'BOOLEAN', expanded.filters.boolean, `m.datatype='${XSD}boolean' AND m.lexical IN ('true','false','1','0')`],
-    ];
-    const typedPredicates = {};
-    for (const [table,type,predicates,valid] of specs) {
-      const value=table==='numeric_values'?`CASE WHEN m.datatype='${XSD}float' THEN TRY_CAST(TRY_CAST(m.lexical AS FLOAT) AS DOUBLE) ELSE TRY_CAST(m.lexical AS DOUBLE) END`:`TRY_CAST(m.lexical AS ${type})`;
-      await db.exec(`CREATE TABLE ${table}(s UINTEGER, p UINTEGER, o UINTEGER, value ${type});
-        INSERT INTO ${table} SELECT t.s,t.p,t.o,${value} FROM triples t JOIN term_meta m ON m.id=t.o
-        WHERE p IN (${eligible(predicates)}) AND (${valid}) AND ${value} IS NOT NULL ORDER BY t.p,${value},t.s;`);
-      for (const row of await db.query(`SELECT p,count(*) AS count FROM ${table} GROUP BY p`)) {
-        const iri = terms.get(row.p).value;
-        if (typedPredicates[iri]) throw new Error(`Mixed native types for ${iri} are outside sprint 1`);
-        const datatypes = (await db.query(`SELECT DISTINCT m.datatype FROM ${table} v JOIN term_meta m ON m.id=v.o WHERE v.p=?`,[row.p])).map(r=>r.datatype);
-        const totalObjects=Number((await db.query('SELECT count(*) AS n FROM triples WHERE p=?',[row.p]))[0].n);
-        typedPredicates[iri] = { table, sqlType: type, datatypes, count: Number(row.count), totalObjects, complete:Number(row.count)===totalObjects };
-      }
-    }
-    // One FTS schema for all fields; per-mode eligibility remains separate.
-    await db.exec(`PRAGMA create_fts_index('search_documents','id','keyword','prefix','fuzzy',stemmer='none',stopwords='none');`);
-    // Predicates whose objects are all xsd:string / rdf:langString literals: the compiler may ORDER BY their lexical form.
-    const stringPredicates = (await db.query(`SELECT t.p FROM triples t JOIN term_meta m ON m.id=t.o GROUP BY t.p
-      HAVING bool_and(m.datatype IN ('${XSD}string','http://www.w3.org/1999/02/22-rdf-syntax-ns#langString'))`)).map(r => terms.get(r.p).value).sort();
-    const counts = {};
-    for (const table of ['terms','triples','search_documents',...specs.map(s => s[0])]) counts[table] = Number((await db.query(`SELECT count(*) AS n FROM ${table}`))[0].n);
-    const metadata = { schemaVersion: 2, config: expanded, typedPredicates, stringPredicates, counts, duplicateTriples,
-      inputSha256: createHash('sha256').update(bytes).digest('hex'),
-      searchSemantics: { keyword: 'BM25 OR tokens; no stemming/stopwords', prefix: 'single normalized token prefix', fuzzy: 'single normalized token; Levenshtein distance <= 1' },
-      nativeDuckdb: (await db.query('SELECT version() AS v'))[0].v };
-    await db.connection.run('INSERT INTO metadata VALUES (?,?)', ['manifest', JSON.stringify(metadata)]);
-    await db.exec('COMMIT; CHECKPOINT;'); committed = true;
+    await db.exec(SCHEMA);
+    const manifest = await writeDatabase(db, { quads, expanded: expandConfig(config), bytes });
+    await db.exec('COMMIT; CHECKPOINT;');
     db.close();
-    return { ...metadata, bytes: (await stat(output)).size, conversionMs: Math.round(performance.now()-started) };
+    return {
+      ...manifest,
+      bytes: (await stat(output)).size,
+      conversionMs: Math.round(performance.now() - started),
+    };
   } catch (e) {
-    if (!committed) await db.exec('ROLLBACK').catch(()=>{});
-    db.close(); await unlink(output).catch(()=>{}); throw e;
+    await db.exec('ROLLBACK').catch(() => {});
+    db.close();
+    await unlink(output).catch(() => {});
+    throw e;
   }
 }

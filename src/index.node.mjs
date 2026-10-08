@@ -9,8 +9,10 @@ export class StaticRdfEngine extends Core {
    *   collation: DuckDB collation (e.g. 'en') for string ORDER BY; default binary codepoint order.
    */
   static async create({ database, backend = 'native', collation }) {
-    if (/^https?:\/\//.test(database)) throw new Error('Remote databases need a browser (src/index.browser.mjs)');
-    const executor = backend === 'wasm' ? await openWasm({ path: database }) : await openNative(database, true);
+    if (/^https?:\/\//.test(database))
+      throw new Error('Remote databases need a browser (src/index.browser.mjs)');
+    const executor =
+      backend === 'wasm' ? await openWasm({ path: database }) : await openNative(database, true);
     return this.fromExecutor(executor, { collation });
   }
 }

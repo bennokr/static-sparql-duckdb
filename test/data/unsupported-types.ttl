@@ -1,0 +1,6 @@
+@prefix ex: <urn:ex:> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:good rdfs:label "valid"; ex:bounded "1"^^xsd:int; ex:when "2008-01-01T00:00:00"^^xsd:dateTime .
+ex:bad ex:bounded "2147483648"^^xsd:int .
+ex:zoned ex:when "2008-01-01T00:00:00+01:00"^^xsd:dateTime .

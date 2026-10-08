@@ -12,21 +12,34 @@ export class StaticRdfEngine extends Core {
    */
   static async create({ database, bundles = duckdb.getJsDelivrBundles(), cache = {}, collation }) {
     const bundle = await duckdb.selectBundle(bundles);
-    const worker = cache === false ? new Worker(bundle.mainWorker) : createCachedWorker(bundle.mainWorker, cache);
+    const worker =
+      cache === false ? new Worker(bundle.mainWorker) : createCachedWorker(bundle.mainWorker, cache);
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
     await db.instantiate(new URL(bundle.mainModule, globalThis.location?.href).href);
     const url = new URL(database, globalThis.location?.href).href;
     await db.registerFileURL('graph.duckdb', url, duckdb.DuckDBDataProtocol.HTTP, true);
-    await db.open({ path: 'graph.duckdb', accessMode: duckdb.DuckDBAccessMode.READ_ONLY, useDirectIO: true,
-      filesystem: { allowFullHTTPReads: false, forceFullHTTPReads: false, reliableHeadRequests: true } });
+    await db.open({
+      path: 'graph.duckdb',
+      accessMode: duckdb.DuckDBAccessMode.READ_ONLY,
+      useDirectIO: true,
+      filesystem: { allowFullHTTPReads: false, forceFullHTTPReads: false, reliableHeadRequests: true },
+    });
     const connection = await db.connect();
     const executor = {
       async query(sql, params = []) {
         if (!params.length) return (await connection.query(sql)).toArray().map(r => r.toJSON());
         const statement = await connection.prepare(sql);
-        try { return (await statement.query(...params)).toArray().map(r => r.toJSON()); } finally { await statement.close(); }
+        try {
+          return (await statement.query(...params)).toArray().map(r => r.toJSON());
+        } finally {
+          await statement.close();
+        }
       },
-      async close() { await connection.close(); await db.terminate(); worker.terminate(); },
+      async close() {
+        await connection.close();
+        await db.terminate();
+        worker.terminate();
+      },
     };
     return this.fromExecutor(executor, { collation });
   }

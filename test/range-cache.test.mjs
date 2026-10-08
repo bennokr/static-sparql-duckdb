@@ -8,23 +8,43 @@ function fakeScope(size, { ranges = true } = {}) {
   const log = [];
   class XHR {
     h = {};
-    open(m, u) { this.m = m; this.u = u; }
-    setRequestHeader(k, v) { this.h[k] = v; }
-    getResponseHeader(k) { return this.out[k.toLowerCase()] ?? null; }
-    getAllResponseHeaders() { return ''; }
+    open(m, u) {
+      this.m = m;
+      this.u = u;
+    }
+    setRequestHeader(k, v) {
+      this.h[k] = v;
+    }
+    getResponseHeader(k) {
+      return this.out[k.toLowerCase()] ?? null;
+    }
+    getAllResponseHeaders() {
+      return '';
+    }
     send() {
       const r = /^bytes=(\d+)-(\d*)$/.exec(this.h.Range ?? '');
       log.push({ method: this.m, range: this.h.Range ?? null });
-      if (!r || !ranges) { this.status = 200; this.response = data.buffer.slice(0); this.out = {}; return; }
-      const a = Number(r[1]), b = Math.min(Number(r[2] || size - 1), size - 1);
-      this.status = 206; this.response = data.slice(a, b + 1).buffer; this.out = { 'content-range': `bytes ${a}-${b}/${size}`, etag: '"v1"' };
+      if (!r || !ranges) {
+        this.status = 200;
+        this.response = data.buffer.slice(0);
+        this.out = {};
+        return;
+      }
+      const a = Number(r[1]),
+        b = Math.min(Number(r[2] || size - 1), size - 1);
+      this.status = 206;
+      this.response = data.slice(a, b + 1).buffer;
+      this.out = { 'content-range': `bytes ${a}-${b}/${size}`, etag: '"v1"' };
     }
   }
   return { scope: { XMLHttpRequest: XHR }, log, data };
 }
 function get(scope, start, end, method = 'GET') {
   const x = new scope.XMLHttpRequest();
-  x.open(method, 'http://h/db', false); x.responseType = 'arraybuffer'; x.setRequestHeader('Range', `bytes=${start}-${end}`); x.send(null);
+  x.open(method, 'http://h/db', false);
+  x.responseType = 'arraybuffer';
+  x.setRequestHeader('Range', `bytes=${start}-${end}`);
+  x.send(null);
   return x;
 }
 
@@ -61,8 +81,10 @@ test('evicts least recently used blocks beyond maxBytes', () => {
   installRangeCache(scope, { blockSize: 100, maxBytes: 300 });
   for (const a of [0, 100, 200, 300]) get(scope, a, a + 99); // block 0 is evicted when block 3 arrives
   log.length = 0;
-  get(scope, 100, 399); assert.equal(log.length, 0); // 1..3 still cached
-  get(scope, 0, 99); assert.equal(log.length, 1); // 0 refetched
+  get(scope, 100, 399);
+  assert.equal(log.length, 0); // 1..3 still cached
+  get(scope, 0, 99);
+  assert.equal(log.length, 1); // 0 refetched
 });
 
 test('passes through when the server ignores ranges', () => {

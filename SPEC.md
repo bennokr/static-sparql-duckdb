@@ -23,7 +23,7 @@ Comunica owns SPARQL syntax and semantics. DuckDB executes every supported maxim
 ## Public API
 
 ```js
-const engine = await StaticRdfEngine.create({ database: "./graph.duckdb" });
+const engine = await StaticRdfEngine.create({ database: './graph.duckdb' });
 const bindings = await engine.queryBindings(sparql);
 ```
 
@@ -34,12 +34,13 @@ A build-time converter transforms RDF into `graph.duckdb`. A configuration choos
 ```yaml
 search:
   keyword: [rdfs:label, skos:prefLabel, skos:altLabel, schema:description]
-  prefix:  [rdfs:label, skos:prefLabel, skos:altLabel]
-  fuzzy:   [rdfs:label, skos:prefLabel, skos:altLabel]
+  prefix: [rdfs:label, skos:prefLabel, skos:altLabel]
+  fuzzy: [rdfs:label, skos:prefLabel, skos:altLabel]
 
 filters:
   numeric: [schema:price, ex:population]
-  date:    [schema:datePublished, ex:birthDate]
+  integer: [ex:rating]
+  date: [schema:datePublished, ex:birthDate]
   boolean: [ex:active]
 ```
 
@@ -82,11 +83,12 @@ The converter builds the DuckDB FTS structures required by the enabled modes. Mu
 Configured filter predicates MUST also be materialized with native DuckDB types, not compared through RDF lexical strings:
 
 ```
-numeric_values(s UINTEGER, p UINTEGER, value DOUBLE)
-integer_values(s UINTEGER, p UINTEGER, value BIGINT)
-date_values   (s UINTEGER, p UINTEGER, value DATE)
-time_values   (s UINTEGER, p UINTEGER, value TIMESTAMP)
-boolean_values(s UINTEGER, p UINTEGER, value BOOLEAN)
+numeric_values(s UINTEGER, p UINTEGER, o UINTEGER, value DOUBLE)
+integer_values(s UINTEGER, p UINTEGER, o UINTEGER, value BIGINT)
+decimal_values(s UINTEGER, p UINTEGER, o UINTEGER, value DECIMAL(38,18))
+date_values   (s UINTEGER, p UINTEGER, o UINTEGER, value DATE)
+time_values   (s UINTEGER, p UINTEGER, o UINTEGER, value TIMESTAMP)
+boolean_values(s UINTEGER, p UINTEGER, o UINTEGER, value BOOLEAN)
 ```
 
 - Implementations SHOULD preserve more specific numeric types where exact semantics require it.
@@ -121,6 +123,10 @@ FILTER(?population > 100000)
 
 SHOULD become one DuckDB query joining RDF and typed tables. Comunica MUST NOT perform that join itself when the complete subtree can be pushed down.
 
+### Fallback
+
+A subtree the compiler cannot express exactly (an unsupported expression such as `REGEX`, a predicate without a complete typed table, a nested UNION) is never answered approximately. The source hands it to a nested Comunica engine whose source accepts only triple patterns, joins and the text-search service, so Comunica evaluates the unsupported part and still pushes down the patterns beneath it. Each fallback is recorded with its reason. The one exception is a malformed or non-local `SERVICE`, which is an error so that no query reaches the network.
+
 ## Text search
 
 Text search is one local SPARQL extension at `https://w3id.org/yourproject/textSearch`, with this vocabulary:
@@ -145,7 +151,7 @@ ORDER BY DESC(?score)
 LIMIT 10
 ```
 
-The service IRI is reserved and evaluated locally; it causes no network request.
+The service IRI is reserved and evaluated locally; it causes no network request. Because Comunica would otherwise try to dereference the IRI whenever it has to split a query (OPTIONAL, REGEX, UNION with scores), the engine rewrites `SERVICE <textSearch> { … }` to a plain group before parsing. The descriptor patterns (`[] ts:query …`) then reach the DuckDB source as ordinary triple patterns, which the compiler recognizes and turns into a search relation joined with the other patterns.
 
 ## Unified DuckDB execution
 

@@ -5,9 +5,17 @@
     "rev": "http://purl.org/stuff/rev#",
     "bsbm": "http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/"
   },
-  "datatypeMappings": {"bsbm:USD": "xsd:decimal"},
+  "datatypeMappings": { "bsbm:USD": "xsd:decimal" },
   "search": {
-    "keyword": ["rdfs:label", "rdfs:comment", "dc:title", "rev:text", "bsbm:productPropertyTextual1", "bsbm:productPropertyTextual2", "bsbm:productPropertyTextual3"],
+    "keyword": [
+      "rdfs:label",
+      "rdfs:comment",
+      "dc:title",
+      "rev:text",
+      "bsbm:productPropertyTextual1",
+      "bsbm:productPropertyTextual2",
+      "bsbm:productPropertyTextual3"
+    ],
     "prefix": ["rdfs:label", "dc:title"],
     "fuzzy": ["rdfs:label", "dc:title"]
   },

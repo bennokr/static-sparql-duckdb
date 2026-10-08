@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>duckdb-comunica demo</title>
+  </head>
+  <body>
+    <h1>duckdb-comunica demo</h1>
+    <p>
+      SPARQL over a static 100-product BSBM dataset (a 4.7&nbsp;MB DuckDB file), queried entirely in your
+      browser:
+      <a href="https://comunica.dev/">Comunica</a> plans the query and
+      <a href="https://duckdb.org/docs/api/wasm/overview">DuckDB-Wasm</a> reads only the file ranges it needs
+      over HTTP. The queries are the twelve BSBM Explore queries plus four mixed text-search and typed-filter
+      workloads that BSBM itself lacks. Below each result you can see which parts ran as a single DuckDB
+      statement and which Comunica evaluated itself.
+    </p>
+
+    <p>
+      <label
+        >Query
+        <select id="query-select"></select
+      ></label>
+      <button id="run" disabled>Run</button>
+    </p>
+    <p><textarea id="query" rows="18" cols="100" spellcheck="false"></textarea></p>
+
+    <h2>Result</h2>
+    <p id="status">Loading DuckDB-Wasm…</p>
+    <div id="execution"></div>
+    <table id="results" border="1"></table>
+
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
