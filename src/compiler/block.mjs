@@ -1,6 +1,6 @@
 import { unsupported } from './errors.mjs';
 import { compileExpression } from './expressions.mjs';
-import { FromItem } from './select.mjs';
+import { FromItem, Select } from './select.mjs';
 import { raw, sql } from './sql.mjs';
 import { isDescriptorPattern, parseTextSearch, readDescriptor, searchSql } from './text-search.mjs';
 
@@ -24,6 +24,7 @@ export class Block {
     this.bindings = new Map();
     this.filters = [];
     this.descriptors = [];
+    this.optionalCount = 0;
   }
 
   bind(term, ref) {
@@ -39,6 +40,88 @@ export class Block {
     if (old.kind === 'score' || ref.kind === 'score') unsupported('Joining computed scores as RDF terms');
     this.conditions.push(sql`${old.id}=${ref.id}`);
     this.bindings.set(term.value, mergeRefs(old, ref));
+  }
+
+  optionalPattern(p) {
+    if (isDescriptorPattern(p) || p.graph.termType !== 'DefaultGraph')
+      unsupported('Unsupported OPTIONAL pattern');
+    const shared = [p.subject, p.predicate, p.object]
+      .filter(term => term.termType === 'Variable' && this.bindings.has(term.value))
+      .map(term => term.value);
+    const anchor = shared.length ? this.bindings.get(shared[0]) : this.bindings.values().next().value;
+    if (!anchor?.owner || shared.some(name => this.bindings.get(name).nullable))
+      unsupported('OPTIONAL over nullable bindings');
+
+    const alias = 'o' + this.optionalCount++;
+    const conditions = [];
+    for (const [term, column] of [
+      [p.subject, 's'],
+      [p.predicate, 'p'],
+      [p.object, 'o'],
+    ]) {
+      const id = raw(`${alias}.${column}`);
+      if (term.termType !== 'Variable') conditions.push(sql`${id}=${this.ctx.termId(term)}`);
+      else if (this.bindings.has(term.value)) conditions.push(sql`${id}=${this.bindings.get(term.value).id}`);
+      else {
+        this.bindings.set(term.value, {
+          id,
+          kind: 'term',
+          owner: undefined,
+          nullable: true,
+          typed: undefined,
+          plain: false,
+        });
+      }
+    }
+    const condition = conditions.reduce((a, b) => sql`${a} AND ${b}`);
+    anchor.owner.leftJoin(raw('triples'), alias, condition);
+  }
+
+  optionalBlock(op) {
+    const right = new Block(this.ctx);
+    right.visit(op);
+    right.addDescriptors();
+    right.applyFilters();
+    const shared = [...right.bindings.keys()].filter(name => this.bindings.has(name));
+    if (shared.some(name => this.bindings.get(name).nullable || right.bindings.get(name).nullable))
+      unsupported('OPTIONAL over nullable bindings');
+    const anchor = shared.length ? this.bindings.get(shared[0]) : this.bindings.values().next().value;
+    if (!anchor?.owner) unsupported('OPTIONAL without a left relation');
+
+    const names = [...right.bindings.keys()];
+    const columns = names.map((name, index) => sql`${right.bindings.get(name).id} AS ${raw(`"r${index}"`)}`);
+    const select = new Select();
+    select.columns = columns;
+    select.from = right.from;
+    select.where = right.conditions;
+    const alias = 'o' + this.optionalCount++;
+    const conditions = shared.map(name => {
+      const rightIndex = names.indexOf(name);
+      return sql`${raw(`${alias}."r${rightIndex}"`)}=${this.bindings.get(name).id}`;
+    });
+    anchor.owner.leftJoin(
+      sql`(${select.toSql()})`,
+      alias,
+      conditions.reduce((a, b) => sql`${a} AND ${b}`, raw('TRUE')),
+    );
+    for (const [name, ref] of right.bindings) {
+      if (this.bindings.has(name)) continue;
+      this.bindings.set(name, {
+        ...ref,
+        id: raw(`${alias}."r${names.indexOf(name)}"`),
+        owner: undefined,
+        nullable: true,
+      });
+    }
+  }
+
+  visitLeftJoin(op) {
+    if (op.expression) unsupported('OPTIONAL join expression');
+    this.visit(op.input[0]);
+    const right = op.input[1];
+    const patterns = right.type === 'bgp' ? right.patterns : right.type === 'pattern' ? [right] : undefined;
+    if (patterns?.length === 1) this.optionalPattern(patterns[0]);
+    else this.optionalBlock(right);
   }
 
   addPattern(p) {
@@ -96,6 +179,8 @@ export class Block {
         return this.visit(op.input);
       case 'join':
         return op.input.forEach(input => this.visit(input));
+      case 'leftjoin':
+        return this.visitLeftJoin(op);
       case 'bgp':
         return op.patterns.forEach(p => this.addPattern(p));
       case 'pattern':

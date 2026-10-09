@@ -31,7 +31,8 @@ export function expandConfig(config) {
 // Lookup is by md5 hash instead of UNIQUE(term): a string ART index costs ~3x the table itself. Rows are written
 // ordered by h, so equality on h prunes via zonemaps; PRIMARY KEY(id) serves id -> term decoding.
 const SCHEMA = `
-  CREATE TABLE terms(id UINTEGER PRIMARY KEY, term VARCHAR NOT NULL, h UBIGINT NOT NULL);
+  CREATE TABLE terms(id UINTEGER PRIMARY KEY, term VARCHAR NOT NULL, h UBIGINT NOT NULL,
+    language VARCHAR, datatype VARCHAR);
   CREATE TEMP TABLE terms_raw(id UINTEGER, term VARCHAR);
   CREATE TABLE triples(s UINTEGER NOT NULL, p UINTEGER NOT NULL, o UINTEGER NOT NULL);
   CREATE TEMP TABLE term_meta(id UINTEGER, lexical VARCHAR, datatype VARCHAR, language VARCHAR);
@@ -102,7 +103,10 @@ async function loadTriples(db, quads, dictionary) {
 
 async function sortTables(db) {
   await db.exec(
-    'INSERT INTO terms SELECT id, term, md5_number_lower(term) AS h FROM terms_raw ORDER BY h; DROP TABLE terms_raw;',
+    `INSERT INTO terms
+      SELECT r.id, r.term, md5_number_lower(r.term) AS h, m.language, m.datatype
+      FROM terms_raw r JOIN term_meta m ON m.id=r.id ORDER BY h;
+      DROP TABLE terms_raw;`,
   );
   await db.exec(
     'CREATE TABLE sorted_triples AS SELECT * FROM triples ORDER BY p,s,o; DROP TABLE triples; ALTER TABLE sorted_triples RENAME TO triples;',
@@ -189,7 +193,7 @@ async function writeDatabase(db, { quads, expanded, bytes }) {
   const typedPredicates = await buildTypedTables(db, dictionary, expanded);
   const tables = ['terms', 'triples', 'search_documents', ...typedTableSpecs(expanded).map(s => s.table)];
   const manifest = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     config: expanded,
     typedPredicates,
     stringPredicates: await findStringPredicates(db, dictionary),

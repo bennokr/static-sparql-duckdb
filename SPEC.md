@@ -55,7 +55,9 @@ The core RDF representation is dictionary encoded. Terms are looked up by `h = m
 CREATE TABLE terms (
   id   UINTEGER PRIMARY KEY,
   term VARCHAR NOT NULL,
-  h    UBIGINT NOT NULL      -- md5_number_lower(term); rows stored ordered by h
+  h    UBIGINT NOT NULL,     -- md5_number_lower(term); rows stored ordered by h
+  language VARCHAR,
+  datatype VARCHAR
 );
 
 CREATE TABLE triples (
@@ -77,6 +79,8 @@ CREATE TABLE search_documents (
 ```
 
 The converter builds the DuckDB FTS structures required by the enabled modes. Multiple RDF values for one entity MAY be combined into the corresponding search field.
+
+`language` and `datatype` preserve literal metadata for SPARQL `lang()` and `datatype()` expressions. FTS fields are aggregated by subject and MUST NOT be used for these term-level operations.
 
 ### Typed property indexes
 
@@ -152,6 +156,8 @@ LIMIT 10
 ```
 
 The service IRI is reserved and evaluated locally; it causes no network request. Because Comunica would otherwise try to dereference the IRI whenever it has to split a query (OPTIONAL, REGEX, UNION with scores), the engine rewrites `SERVICE <textSearch> { … }` to a plain group before parsing. The descriptor patterns (`[] ts:query …`) then reach the DuckDB source as ordinary triple patterns, which the compiler recognizes and turns into a search relation joined with the other patterns.
+
+Well-designed `OPTIONAL` groups built from supported basic graph patterns compile to SQL `LEFT JOIN`s, including nested groups whose shared variables are guaranteed bound on the left. Unsupported or nullable-shared shapes remain with Comunica. `bound()`, `lang()`, `langMatches()` with a constant pattern, and comparisons of `datatype()` with a named node can use the term metadata columns.
 
 ## Unified DuckDB execution
 

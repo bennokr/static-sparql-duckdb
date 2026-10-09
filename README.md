@@ -10,6 +10,7 @@ Needs Node ≥ 22. Test data generation also needs Java, `curl` and Python 3.
 npm ci
 npm run setup      # download the BSBM generator, generate RDF, convert to build/*.duckdb
 npm run verify     # lint + tests + Wasm HTTP range test
+npm run benchmark:cold-file:bsbm  # 100-product BSBM Q1–Q12; writes results/*.json and *.md
 ```
 
 ## Usage
@@ -29,22 +30,21 @@ Conversion (`npm run convert`, `src/convert.mjs`) takes a config like [config/bs
 
 ## What is pushed down
 
-The compiler turns a conjunctive default-graph SELECT into one statement: triple patterns, FILTERs on configured typed predicates (comparisons, `&&`, `||`, `!`, `xsd:decimal(STR(?x))` / `xsd:double(STR(?x))`), the local text-search `SERVICE` (rewritten to plain descriptor patterns so it also works under OPTIONAL or REGEX), a top-level `UNION` of such blocks, `DISTINCT`, `ORDER BY` (typed values, scores, plain string literals), `LIMIT` and `OFFSET`.
+The compiler turns a conjunctive default-graph SELECT into one statement: triple patterns, well-designed `OPTIONAL` groups, FILTERs on configured typed predicates (comparisons, `&&`, `||`, `!`, `bound`, `lang`, `langMatches`, `datatype`, `xsd:decimal(STR(?x))` / `xsd:double(STR(?x))`), the local text-search `SERVICE` (rewritten to plain descriptor patterns so it also works under OPTIONAL or REGEX), a top-level `UNION` of such blocks, `DISTINCT`, `ORDER BY` (typed values, scores, plain string literals), `LIMIT` and `OFFSET`.
 
 Anything else is not an error: the source returns `fallbacks` entries, and a nested Comunica engine evaluates that subtree, pushing down only its triple patterns and searches. A malformed or non-local `SERVICE` is the one exception and fails, so a query never contacts the network.
 
-Text search combined with other constructs (`test/bsbm-mixed.test.mjs`): prefix search joined with features and fuzzy UNION keyword search with DISTINCT run as one statement; with OPTIONAL, Comunica joins pushed-down statements; with REGEX, or a UNION that keeps scores, Comunica evaluates that part itself.
+Text search combined with other constructs (`test/bsbm-mixed.test.mjs`): prefix search joined with features and simple OPTIONALs run as one statement; REGEX and a UNION that keeps scores remain Comunica fallbacks.
 
 The twelve BSBM Explore queries on the 100-product database (`test/bsbm-explore.test.mjs`):
 
-| Query                              | Execution                                                                                        |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Q1, Q4, Q10, Q11                   | one DuckDB statement                                                                             |
-| Q9 (DESCRIBE), Q12 (CONSTRUCT)     | one DuckDB statement, result shaped by Comunica                                                  |
-| Q2, Q3, Q7, Q8                     | Comunica joins several statements (OPTIONAL; Q3 and Q8 run 15 and 61 small ones on 100 products) |
-| Q5 (arithmetic FILTER), Q6 (REGEX) | Comunica fallback over pushed-down triple patterns                                               |
+| Query                              | Execution                                          |
+| ---------------------------------- | -------------------------------------------------- |
+| Q1, Q2, Q3, Q4, Q7, Q8, Q10, Q11   | one DuckDB statement                               |
+| Q9 (DESCRIBE), Q12 (CONSTRUCT)     | one DuckDB statement, result shaped by Comunica    |
+| Q5 (arithmetic FILTER), Q6 (REGEX) | Comunica fallback over pushed-down triple patterns |
 
-Not supported: aggregates, property paths, GRAPH, federation.
+Not supported: aggregates, property paths, GRAPH, federation, and unsupported OPTIONAL shapes.
 
 String `ORDER BY` caveat: the default is Unicode codepoint order, as SPARQL specifies for simple literals; Comunica's own sort uses locale collation, so mixed-case labels can differ between the two paths unless you pass `collation`.
 

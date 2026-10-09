@@ -21,7 +21,14 @@
   },
   "filters": {
     "numeric": ["bsbm:productPropertyNumeric1", "bsbm:productPropertyNumeric2", "bsbm:price"],
-    "integer": ["bsbm:deliveryDays", "bsbm:rating1", "bsbm:rating2", "bsbm:rating3", "bsbm:rating4"],
+    "integer": [
+      "bsbm:deliveryDays",
+      "bsbm:rating1",
+      "bsbm:rating2",
+      "bsbm:rating3",
+      "bsbm:rating4",
+      "bsbm:productPropertyNumeric3"
+    ],
     "date": ["bsbm:validFrom", "bsbm:validTo", "bsbm:reviewDate"]
   }
 }

@@ -19,6 +19,11 @@ export class FromItem {
     return alias;
   }
 
+  leftJoin(source, alias, condition) {
+    this.joins.push(sql` LEFT JOIN ${source} ${raw(alias)} ON ${condition}`);
+    return alias;
+  }
+
   toSql() {
     return sql`${this.source} ${raw(this.alias)}${join(this.joins, '')}`;
   }

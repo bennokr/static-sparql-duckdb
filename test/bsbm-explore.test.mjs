@@ -18,13 +18,13 @@ PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n`;
 //   fallback  the compiler declined part of it (REGEX, arithmetic), so Comunica evaluated that part itself
 const EXPECTED = {
   1: 'pushdown',
-  2: 'partial',
-  3: 'partial',
+  2: 'pushdown',
+  3: 'pushdown',
   4: 'pushdown',
   5: 'fallback',
   6: 'fallback',
-  7: 'partial',
-  8: 'partial',
+  7: 'pushdown',
+  8: 'pushdown',
   9: 'pushdown',
   10: 'pushdown',
   11: 'pushdown',

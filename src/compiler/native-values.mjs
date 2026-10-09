@@ -19,6 +19,7 @@ const NUMERIC_LOCAL_NAMES = new Set([
 const NUMERIC_LEXICAL = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
 const DATE_LEXICAL = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_LEXICAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?$/;
+const RDF_LANG_STRING = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString';
 
 function numericTypeOf(typed) {
   if (typed.table === 'decimal_values') return 'decimal';
@@ -76,11 +77,14 @@ function temporalConstant(ctx, term, local) {
 
 /** A constant term in an expression: an RDF term (dictionary id) or a native literal. */
 export function constantValue(ctx, term) {
-  if (term.termType !== 'Literal') return { sql: ctx.termId(term), type: 'rdf' };
+  if (term.termType !== 'Literal') return { sql: ctx.termId(term), type: 'rdf', term };
   const datatype = term.datatype.value;
   const local = datatype.startsWith(XSD) ? datatype.slice(XSD.length) : '';
-  if (NUMERIC_LOCAL_NAMES.has(local)) return numericConstant(ctx, term, local);
-  if (local === 'date' || local === 'dateTime') return temporalConstant(ctx, term, local);
-  if (local === 'boolean') return { sql: sql`TRY_CAST(${param(term.value)} AS BOOLEAN)`, type: 'boolean' };
+  if (NUMERIC_LOCAL_NAMES.has(local)) return { ...numericConstant(ctx, term, local), term };
+  if (local === 'date' || local === 'dateTime') return { ...temporalConstant(ctx, term, local), term };
+  if (local === 'boolean')
+    return { sql: sql`TRY_CAST(${param(term.value)} AS BOOLEAN)`, type: 'boolean', term };
+  if (datatype === XSD + 'string' || datatype === RDF_LANG_STRING)
+    return { sql: param(term.value), type: 'string', term };
   return unsupported('Unsupported filter literal datatype');
 }

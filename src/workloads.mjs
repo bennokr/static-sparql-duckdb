@@ -16,7 +16,7 @@ export const searchService = (
 export const misspell = word => word.slice(0, -1) + (word.endsWith('x') ? 'y' : 'x');
 
 const textOptional = ({ prefix }) => ({
-  expected: 'partial',
+  expected: 'pushdown',
   query:
     PREFIXES +
     `SELECT ?product ?label ?score ?value WHERE {

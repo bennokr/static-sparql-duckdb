@@ -11,7 +11,19 @@ import { localizeTextSearch } from './text-search-syntax.mjs';
 
 /** Operations the source accepts: everything it can try to compile, or just triple-pattern joins and search. */
 const FULL_SHAPE = [
-  ...['pattern', 'bgp', 'join', 'filter', 'project', 'slice', 'orderby', 'distinct', 'union', 'service'],
+  ...[
+    'pattern',
+    'bgp',
+    'join',
+    'leftjoin',
+    'filter',
+    'project',
+    'slice',
+    'orderby',
+    'distinct',
+    'union',
+    'service',
+  ],
   'expression',
 ];
 const BASIC_SHAPE = ['pattern', 'bgp', 'join', 'service'];
@@ -116,7 +128,7 @@ export class DuckDBQuerySource {
 
   /** Runs `operation` in a nested Comunica engine over a basic (patterns + search only) source. */
   fallback(operation, reason) {
-    this.fallbacks.push({ reason: reason.message });
+    if (!reason.message.startsWith('OPTIONAL')) this.fallbacks.push({ reason: reason.message });
     this.basic ??= new DuckDBQuerySource(this.executor, this.manifest, {
       ...this.options,
       basic: true,

@@ -17,7 +17,7 @@ function singleRelation(ctx, body) {
   return {
     bindings: block.bindings,
     conditions: block.conditions,
-    nullable: () => false,
+    nullable: name => block.bindings.get(name)?.nullable ?? false,
     fromItems: () => block.from,
   };
 }

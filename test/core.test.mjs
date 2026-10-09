@@ -119,6 +119,18 @@ test('boolean filters and OR / NOT preserve filter semantics', async () => {
     PREFIXES + 'SELECT ?s ?active WHERE {?s ex:active ?active FILTER(?active=true || !(?active=false))}',
   );
 });
+test('language and datatype functions push down', async () => {
+  await equalReference(
+    PREFIXES + 'SELECT ?s ?label WHERE {?s rdfs:label ?label FILTER(lang(?label)="en")} ORDER BY ?s',
+    true,
+  );
+  await equalReference(
+    PREFIXES + 'SELECT ?s WHERE {?s rdfs:label ?label FILTER(langMatches(lang(?label),"EN"))}',
+  );
+  await equalReference(
+    PREFIXES + 'SELECT ?s WHERE {?s rdfs:label ?label FILTER(datatype(?label)=xsd:string)}',
+  );
+});
 test('SQL parameters protect RDF and text constants', async () => {
   await equalReference(PREFIXES + 'SELECT ?s WHERE {?s ex:payload "x\' OR TRUE --"}');
   const call = graph.source.calls.at(-1);
