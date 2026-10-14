@@ -5,10 +5,16 @@ import { buildRelation } from './relation.mjs';
 import { Select } from './select.mjs';
 import { raw, sql } from './sql.mjs';
 import { checkedInteger, orderKeys } from './ordering.mjs';
+import { compileAggregation, peelAggregation } from './aggregates.mjs';
 
 export { UnsupportedAlgebraError, UnsupportedServiceError } from './errors.mjs';
 
 const quote = s => '"' + s.replaceAll('"', '""') + '"';
+
+function projectedSql(ref) {
+  if (ref.kind === 'score') return ref.id;
+  return ref.termSql ?? sql`(SELECT term FROM terms WHERE id=${ref.id})`;
+}
 
 function projectionColumns(projection, relation) {
   return projection.map((name, index) => {
@@ -17,9 +23,9 @@ function projectionColumns(projection, relation) {
     return {
       name,
       column: 'c' + index,
-      kind: ref.kind,
+      kind: ref.kind === 'score' ? 'score' : 'term',
       nullable: relation.nullable(name),
-      sql: ref.kind === 'score' ? ref.id : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
+      sql: projectedSql(ref),
     };
   });
 }
@@ -39,13 +45,15 @@ function orderTerms(keys, distinct) {
   });
 }
 
-function buildSelect({ columns, keys, relation, distinct, limit, offset }) {
+function buildSelect({ columns, keys, relation, distinct, limit, offset, grouping }) {
   const select = new Select();
   select.distinct = distinct;
   select.columns = columns.map(c => sql`${c.sql} AS ${raw(quote(c.column))}`);
   if (distinct) select.columns.push(...keys.map((k, i) => sql`${k.sql} AS ${raw(`"o${i}"`)}`));
   select.from = relation.fromItems();
   select.where = relation.conditions;
+  select.groupBy = grouping?.groupKeys ?? [];
+  select.having = grouping?.having ?? [];
   select.orderBy = orderTerms(keys, distinct);
   select.limit = limit === undefined ? undefined : checkedInteger(limit);
   select.offset = offset ? checkedInteger(offset) : 0;
@@ -60,12 +68,20 @@ function buildSelect({ columns, keys, relation, distinct, limit, offset }) {
 export function compile(operation, manifest, options = {}) {
   const ctx = new SqlContext(manifest, options);
   const { body, projection: declared, ordering, limit, offset, distinct } = peelModifiers(operation);
-  const relation = buildRelation(ctx, body);
-  const keys = orderKeys(ctx, relation.bindings, ordering);
-  const projection = declared ?? [...relation.bindings.keys()];
-  const columns = projectionColumns(projection, relation);
+  const aggregation = peelAggregation(body);
+  const relation = buildRelation(ctx, aggregation ? aggregation.group.input : body);
+  let grouping;
+  let output = relation;
+  if (aggregation) {
+    grouping = compileAggregation(ctx, relation, aggregation);
+    const outputs = grouping.outputs;
+    output = { ...relation, bindings: outputs, nullable: name => outputs.get(name)?.nullable ?? false };
+  }
+  const keys = orderKeys(ctx, output.bindings, ordering);
+  const projection = declared ?? [...output.bindings.keys()];
+  const columns = projectionColumns(projection, output);
   checkDistinctOrder(distinct, keys, projection);
-  const statement = buildSelect({ columns, keys, relation, distinct, limit, offset }).toSql();
+  const statement = buildSelect({ columns, keys, relation, distinct, limit, offset, grouping }).toSql();
   return {
     sql: statement.text,
     params: statement.params,

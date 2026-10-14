@@ -1,5 +1,6 @@
 import { Parser } from 'n3';
-import { mkdir, readFile, stat, unlink } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, stat, unlink } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { openNative } from './native.mjs';
@@ -183,7 +184,7 @@ async function prepareOutput(output) {
   });
 }
 
-async function writeDatabase(db, { quads, expanded, bytes }) {
+async function writeDatabase(db, { quads, expanded, inputSha256 }) {
   const dictionary = new Dictionary();
   await dictionary.open(db.connection);
   const duplicateTriples = await loadTriples(db, quads, dictionary);
@@ -199,7 +200,7 @@ async function writeDatabase(db, { quads, expanded, bytes }) {
     stringPredicates: await findStringPredicates(db, dictionary),
     counts: await countRows(db, tables),
     duplicateTriples,
-    inputSha256: createHash('sha256').update(bytes).digest('hex'),
+    inputSha256,
     searchSemantics: {
       keyword: 'BM25 OR tokens; no stemming/stopwords',
       prefix: 'single normalized token prefix',
@@ -211,15 +212,30 @@ async function writeDatabase(db, { quads, expanded, bytes }) {
   return manifest;
 }
 
+/** Streams the input through the parser, so files larger than a JS string (~512 MB) convert too. */
+function readQuads(input, format) {
+  const hash = createHash('sha256');
+  const stream = createReadStream(input);
+  stream.on('data', chunk => hash.update(chunk));
+  const quads = [];
+  return new Promise((resolvePromise, reject) => {
+    stream.on('error', reject);
+    new Parser({ format, blankNodePrefix: '' }).parse(stream, (error, quad) => {
+      if (error) reject(error);
+      else if (quad) quads.push(quad);
+      else resolvePromise({ quads, inputSha256: hash.digest('hex') });
+    });
+  });
+}
+
 /**
  * Converts an N-Triples/Turtle file into a static, read-only DuckDB database.
  * `config` selects the predicates that get search indexes and typed value tables (see config/bsbm.json).
  */
 export async function convert({ input, output, config }) {
   const started = performance.now();
-  const bytes = await readFile(input);
   const format = input.endsWith('.ttl') ? 'Turtle' : 'N-Triples';
-  const quads = new Parser({ format, blankNodePrefix: '' }).parse(bytes.toString());
+  const { quads, inputSha256 } = await readQuads(input, format);
   await prepareOutput(output);
   const db = await openNative(output, false, {
     default_block_size: String(config.blockSize ?? 65536),
@@ -228,7 +244,7 @@ export async function convert({ input, output, config }) {
   try {
     await db.exec('INSTALL fts; LOAD fts; BEGIN;');
     await db.exec(SCHEMA);
-    const manifest = await writeDatabase(db, { quads, expanded: expandConfig(config), bytes });
+    const manifest = await writeDatabase(db, { quads, expanded: expandConfig(config), inputSha256 });
     await db.exec('COMMIT; CHECKPOINT;');
     db.close();
     return {

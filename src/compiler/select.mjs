@@ -36,6 +36,8 @@ export class Select {
     this.columns = []; // Sql, already aliased
     this.from = []; // FromItem
     this.where = []; // Sql
+    this.groupBy = []; // Sql
+    this.having = []; // Sql
     this.orderBy = []; // Sql
     this.limit = undefined;
     this.offset = 0;
@@ -55,9 +57,16 @@ export class Select {
           ' AND ',
         )}\n`
       : EMPTY;
+    const group = this.groupBy.length ? sql`GROUP BY ${join(this.groupBy, ',')}\n` : EMPTY;
+    const having = this.having.length
+      ? sql`HAVING ${join(
+          this.having.map(c => sql`(${c})`),
+          ' AND ',
+        )}\n`
+      : EMPTY;
     const order = this.orderBy.length ? sql`ORDER BY ${join(this.orderBy, ',')}\n` : EMPTY;
     const limit = this.limit === undefined ? EMPTY : raw(`LIMIT ${this.limit}\n`);
     const offset = this.offset ? raw(`OFFSET ${this.offset}\n`) : EMPTY;
-    return sql`SELECT ${raw(this.distinct ? 'DISTINCT ' : '')}${columns}\n${from}${where}${order}${limit}${offset}`;
+    return sql`SELECT ${raw(this.distinct ? 'DISTINCT ' : '')}${columns}\n${from}${where}${group}${having}${order}${limit}${offset}`;
   }
 }

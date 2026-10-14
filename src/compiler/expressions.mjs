@@ -2,6 +2,7 @@ import { XSD } from '../terms.mjs';
 import { unsupported } from './errors.mjs';
 import { expressionKind, isVariable } from './context.mjs';
 import { constantValue, nativeValue } from './native-values.mjs';
+import { compileExistence } from './exists.mjs';
 import { param, raw, sql } from './sql.mjs';
 
 const COMPARISONS = new Set(['=', '!=', '<', '<=', '>', '>=']);
@@ -22,6 +23,7 @@ function castTarget(e) {
 export function compileExpression(ctx, bindings, e, cast = false) {
   const kind = expressionKind(e);
   if (kind === 'term') return termExpression(ctx, bindings, e.term, cast);
+  if (kind === 'existence') return compileExistence(ctx, bindings, e);
   const target = castTarget(e);
   if (target) return castExpression(ctx, bindings, e, target);
   if (kind !== 'operator') unsupported('Unsupported SPARQL expression');

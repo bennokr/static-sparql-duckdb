@@ -8,6 +8,7 @@ import { compile, UnsupportedAlgebraError, UnsupportedServiceError } from './com
 import { validateCollation } from './compiler/ordering.mjs';
 import { factory, decodeTerm, XSD } from './terms.mjs';
 import { localizeTextSearch } from './text-search-syntax.mjs';
+import { GUARD } from './guard.mjs';
 
 /** Operations the source accepts: everything it can try to compile, or just triple-pattern joins and search. */
 const FULL_SHAPE = [
@@ -23,6 +24,8 @@ const FULL_SHAPE = [
     'distinct',
     'union',
     'service',
+    'group',
+    'extend',
   ],
   'expression',
 ];
@@ -72,24 +75,25 @@ export class DuckDBQuerySource {
     return shape(this.options.basic ? BASIC_SHAPE : FULL_SHAPE);
   }
 
-  queryBindings(operation, _context, options) {
+  queryBindings(operation, context, options) {
     if (options?.joinBindings || options?.filterBindings) throw new Error('Bound joins are not advertised');
     let plan;
     try {
       plan = compile(operation, this.manifest, this.options);
     } catch (e) {
       if (this.options.basic || !isFallbackError(e)) throw e;
-      return this.fallback(operation, e);
+      return this.fallback(operation, e, context?.get(GUARD));
     }
-    return this.execute(plan);
+    return this.execute(plan, context?.get(GUARD));
   }
 
-  execute(plan) {
+  execute(plan, guard) {
     const call = { ...plan, started: performance.now() };
     this.calls.push(call);
     const stream = new TransformIterator(
       async () => {
         try {
+          if (guard?.expired) return new ArrayIterator([]); // the guard already failed the query's stream
           const rows = await this.executor.query(plan.sql, plan.params);
           call.rows = rows.length;
           call.elapsedMs = performance.now() - call.started;
@@ -99,6 +103,8 @@ export class DuckDBQuerySource {
           );
         } catch (e) {
           call.error = e.message;
+          // an interrupted statement fails with a DuckDB error; the guard already failed the query's stream
+          if (guard?.expired) return new ArrayIterator([]);
           throw e;
         }
       },
@@ -127,7 +133,7 @@ export class DuckDBQuerySource {
   }
 
   /** Runs `operation` in a nested Comunica engine over a basic (patterns + search only) source. */
-  fallback(operation, reason) {
+  fallback(operation, reason, guard) {
     if (!reason.message.startsWith('OPTIONAL')) this.fallbacks.push({ reason: reason.message });
     this.basic ??= new DuckDBQuerySource(this.executor, this.manifest, {
       ...this.options,
@@ -137,7 +143,7 @@ export class DuckDBQuerySource {
     this.engine ??= new QueryEngine();
     // Comunica tags the root with the source it was assigned to; drop that so the nested engine assigns afresh.
     const { metadata: _assigned, ...unassigned } = operation;
-    const nested = this.engine.queryBindings(unassigned, sourceContext(this.basic));
+    const nested = this.engine.queryBindings(unassigned, sourceContext(this.basic, guard));
     const stream = new TransformIterator(() => nested, { autoStart: false });
     nested.then(
       inner => inner.getProperty('metadata', metadata => stream.setProperty('metadata', metadata)),
@@ -151,8 +157,9 @@ export class DuckDBQuerySource {
   }
 }
 
-export function sourceContext(source) {
-  return new ActionContext().set(KeysQueryOperation.querySources, [{ source }]);
+export function sourceContext(source, guard) {
+  const context = new ActionContext().set(KeysQueryOperation.querySources, [{ source }]);
+  return guard ? context.set(GUARD, guard) : context;
 }
 
 export async function executeWithComunica(sparql, source, engine = new QueryEngine()) {

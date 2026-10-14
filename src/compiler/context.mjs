@@ -7,6 +7,12 @@ export class SqlContext {
     this.manifest = manifest;
     this.options = options;
     this.nativeJoins = 0;
+    this.aliases = 0;
+  }
+
+  /** A table alias unique within the whole statement, so subqueries never shadow outer aliases. */
+  fresh(prefix) {
+    return prefix + this.aliases++;
   }
 
   /** SQL subquery resolving a constant RDF term to its dictionary id (hash lookup prunes via zonemaps). */

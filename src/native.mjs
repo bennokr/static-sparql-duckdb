@@ -13,6 +13,9 @@ export async function openNative(path = ':memory:', readOnly = false, options = 
       const reader = await connection.runAndReadAll(sql, params);
       return reader.getRowObjectsJson();
     },
+    interrupt() {
+      connection.interrupt();
+    },
     async exec(sql) {
       await connection.run(sql);
     },

@@ -2,7 +2,11 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { StaticRdfEngine } from '../../src/index.node.mjs';
 const [database, file, outFile] = process.argv.slice(2);
-const engine = await StaticRdfEngine.create({ database });
+// the engine's own deadline fires before the harness kills the process
+const engine = await StaticRdfEngine.create({
+  database,
+  timeoutMs: Number(process.env.Q_TIMEOUT ?? 60) * 1000 - 5000,
+});
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 const literalDatatype = t =>
   t.datatype?.value === XSD_STRING || t.language ? '' : (t.datatype?.value ?? '');
@@ -21,7 +25,10 @@ try {
   const rows = bindings.map(b => vars.map(v => canon(b.get(v))));
   rec = { status: 'ok', vars, rows };
 } catch (e) {
-  rec = { status: 'error', info: String(e.message).slice(0, 300) };
+  rec = {
+    status: e.name === 'QueryTimeoutError' ? 'timeout' : 'error',
+    info: String(e.message).slice(0, 300),
+  };
 }
 rec.ms = Date.now() - started;
 rec.sqlStatements = engine.source.calls.length;

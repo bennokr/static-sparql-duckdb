@@ -24,7 +24,6 @@ export class Block {
     this.bindings = new Map();
     this.filters = [];
     this.descriptors = [];
-    this.optionalCount = 0;
   }
 
   bind(term, ref) {
@@ -52,7 +51,7 @@ export class Block {
     if (!anchor?.owner || shared.some(name => this.bindings.get(name).nullable))
       unsupported('OPTIONAL over nullable bindings');
 
-    const alias = 'o' + this.optionalCount++;
+    const alias = this.ctx.fresh('o');
     const conditions = [];
     for (const [term, column] of [
       [p.subject, 's'],
@@ -94,7 +93,7 @@ export class Block {
     select.columns = columns;
     select.from = right.from;
     select.where = right.conditions;
-    const alias = 'o' + this.optionalCount++;
+    const alias = this.ctx.fresh('o');
     const conditions = shared.map(name => {
       const rightIndex = names.indexOf(name);
       return sql`${raw(`${alias}."r${rightIndex}"`)}=${this.bindings.get(name).id}`;
@@ -130,7 +129,7 @@ export class Block {
       return;
     }
     if (p.graph.termType !== 'DefaultGraph') unsupported('Named graphs');
-    const alias = 't' + this.from.length;
+    const alias = this.ctx.fresh('t');
     const owner = new FromItem(raw('triples'), alias);
     this.from.push(owner);
     const namedPredicate = p.predicate.termType === 'NamedNode' ? p.predicate.value : undefined;
@@ -165,7 +164,7 @@ export class Block {
   }
 
   addSearch({ query, mode, result, score }) {
-    const alias = 'search' + this.from.length;
+    const alias = this.ctx.fresh('search');
     this.from.push(new FromItem(sql`(${searchSql(mode, query)})`, alias));
     this.bind(result, { id: raw(alias + '.id'), kind: 'term' });
     if (score) this.bind(score, { id: raw(alias + '.score'), kind: 'score' });

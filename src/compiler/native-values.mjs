@@ -48,13 +48,15 @@ function joinTypedTable(ctx, ref) {
  * @param cast true when the caller applies an explicit xsd cast, which makes custom datatypes comparable.
  */
 export function nativeValue(ctx, ref, cast = false) {
+  if (ref.native) return ref.native; // an aggregate result
   if (ref.kind === 'score') return { sql: ref.id, type: 'numeric', numericType: 'double' };
   if (ref.nativeProvider) return ref.nativeProvider(cast);
   const typed = requireTyped(ref);
   if (!ref.valueSql) joinTypedTable(ctx, ref);
   const custom = typed.datatypes.some(d => !d.startsWith(XSD));
   return {
-    sql: ref.valueSql,
+    // in a grouped query the typed value is functionally dependent on the group key, not itself grouped
+    sql: ctx.grouped ? sql`ANY_VALUE(${ref.valueSql})` : ref.valueSql,
     type: custom && !cast ? 'custom' : KIND_BY_TABLE[typed.table],
     numericType: numericTypeOf(typed),
   };
