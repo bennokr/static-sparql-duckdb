@@ -1,5 +1,5 @@
 import { QueryEngine } from '@comunica/query-sparql';
-import { DuckDBQuerySource, sourceContext } from './query-source.mjs';
+import { DuckDBQuerySource, SERVICES, sourceContext } from './query-source.mjs';
 import { localizeTextSearch } from './text-search-syntax.mjs';
 import { GUARD, Guard } from './guard.mjs';
 
@@ -17,6 +17,16 @@ export class StaticRdfEngine {
     this.comunica = new QueryEngine();
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.context = sourceContext(this.source);
+    this.services = {};
+  }
+
+  /**
+   * Federation: answer `SERVICE <iri> { ... }` from another static database. The clause body runs on `engine`,
+   * the rest of the query on this database; nothing is fetched over the network. See DuckDBQuerySource.federate.
+   */
+  attachService(iri, engine) {
+    this.services[iri] = { source: engine.source, engine };
+    this.context = this.context.set(SERVICES, this.services);
   }
   static async fromExecutor(executor, options = {}) {
     const rows = await executor.query("SELECT value FROM metadata WHERE key='manifest'");

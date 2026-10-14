@@ -49,6 +49,7 @@ function joinTypedTable(ctx, ref) {
  */
 export function nativeValue(ctx, ref, cast = false) {
   if (ref.native) return ref.native; // an aggregate result
+  if (ref.kind === 'computed') unsupported('Expression over a value the dictionary does not hold');
   if (ref.kind === 'score') return { sql: ref.id, type: 'numeric', numericType: 'double' };
   if (ref.nativeProvider) return ref.nativeProvider(cast);
   const typed = requireTyped(ref);

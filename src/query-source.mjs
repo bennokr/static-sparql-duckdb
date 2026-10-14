@@ -1,14 +1,26 @@
 import { QueryEngine } from '@comunica/query-sparql';
-import { ActionContext } from '@comunica/core';
+import { ActionContext, ActionContextKey } from '@comunica/core';
 import { KeysQueryOperation } from '@comunica/context-entries';
 import { BindingsFactory } from '@comunica/utils-bindings-factory';
 import { MetadataValidationState } from '@comunica/utils-metadata';
+import { Factory as AlgebraFactory, Util } from 'sparqlalgebrajs';
 import { ArrayIterator, TransformIterator } from 'asynciterator';
 import { compile, UnsupportedAlgebraError, UnsupportedServiceError } from './compiler/index.mjs';
 import { validateCollation } from './compiler/ordering.mjs';
-import { factory, decodeTerm, XSD } from './terms.mjs';
+import { factory, decodeTerm, TS, XSD } from './terms.mjs';
 import { localizeTextSearch } from './text-search-syntax.mjs';
 import { GUARD } from './guard.mjs';
+
+const AF = new AlgebraFactory();
+const NO_METADATA = {
+  state: new MetadataValidationState(),
+  cardinality: { type: 'estimate', value: 0 },
+  variables: [],
+  requestTime: 0,
+};
+
+/** SERVICE IRI -> {source}: other databases that answer SERVICE clauses (see StaticRdfEngine.attachService). */
+export const SERVICES = new ActionContextKey('urn:static-rdf:services');
 
 /** Operations the source accepts: everything it can try to compile, or just triple-pattern joins and search. */
 const FULL_SHAPE = [
@@ -26,6 +38,7 @@ const FULL_SHAPE = [
     'service',
     'group',
     'extend',
+    'values',
   ],
   'expression',
 ];
@@ -61,7 +74,9 @@ export class DuckDBQuerySource {
     this.executor = executor;
     this.manifest = manifest;
     this.options = options;
-    this.referenceValue = options.basic ? 'urn:static-rdf:duckdb:basic' : 'urn:static-rdf:duckdb';
+    // a nested engine must see a different source than the one that delegated to it
+    this.referenceValue =
+      'urn:static-rdf:duckdb' + (options.basic ? ':basic' : options.nested ? ':nested' : '');
     this.calls = options.calls ?? [];
     this.fallbacks = [];
     this.bindingsFactory = new BindingsFactory(factory);
@@ -81,10 +96,25 @@ export class DuckDBQuerySource {
     try {
       plan = compile(operation, this.manifest, this.options);
     } catch (e) {
-      if (this.options.basic || !isFallbackError(e)) throw e;
-      return this.fallback(operation, e, context?.get(GUARD));
+      return this.handleUncompilable(e, operation, context);
     }
     return this.execute(plan, context?.get(GUARD));
+  }
+
+  /** What to do with algebra the compiler declined: federate mapped SERVICEs, fall back, or fail. */
+  handleUncompilable(error, operation, context) {
+    const guard = context?.get(GUARD);
+    const services = context?.get(SERVICES);
+    if (this.options.basic) throw error;
+    // A SERVICE anywhere in the query is answered from a mapped database or the query fails: Comunica would fetch
+    // the IRI over the network, also from a fallback.
+    if (serviceNames(operation).some(name => name !== TS)) {
+      if (!coversServices(operation, services))
+        throw new UnsupportedServiceError('SERVICE without a mapped database');
+      return this.federate(operation, services, guard);
+    }
+    if (!isFallbackError(error)) throw error;
+    return this.fallback(operation, error, guard);
   }
 
   execute(plan, guard) {
@@ -132,7 +162,10 @@ export class DuckDBQuerySource {
       : decodeTerm(value);
   }
 
-  /** Runs `operation` in a nested Comunica engine over a basic (patterns + search only) source. */
+  /**
+   * Runs `operation` in a nested Comunica engine over a basic (patterns + search only) source.
+   * `variant` names the source flavour; `services` maps SERVICE IRIs to other sources (federation).
+   */
   fallback(operation, reason, guard) {
     if (!reason.message.startsWith('OPTIONAL')) this.fallbacks.push({ reason: reason.message });
     this.basic ??= new DuckDBQuerySource(this.executor, this.manifest, {
@@ -140,14 +173,54 @@ export class DuckDBQuerySource {
       basic: true,
       calls: this.calls,
     });
+    return this.runNested(operation, sourceContext(this.basic, guard));
+  }
+
+  /**
+   * A query with SERVICE clauses that the caller mapped to other databases. Each SERVICE body runs on its
+   * database and the result replaces the clause as an inline VALUES table (a materialised bound join: exact for
+   * any query shape, but the whole remote result is shipped). The rest runs here, so a query never reaches the
+   * network. Only top-level SERVICE clauses are supported.
+   */
+  federate(operation, services, guard) {
     this.engine ??= new QueryEngine();
-    // Comunica tags the root with the source it was assigned to; drop that so the nested engine assigns afresh.
-    const { metadata: _assigned, ...unassigned } = operation;
-    const nested = this.engine.queryBindings(unassigned, sourceContext(this.basic, guard));
+    const resolved = replaceServices(operation, serviceOp => this.materialize(serviceOp, services));
+    this.nested ??= new DuckDBQuerySource(this.executor, this.manifest, {
+      ...this.options,
+      nested: true,
+      calls: this.calls,
+    });
+    return this.runNested(resolved, sourceContext(this.nested, guard));
+  }
+
+  /** Runs one SERVICE body on its database and returns the solutions as a `values` operation. */
+  async materialize(serviceOp, services) {
+    const { engine } = services[serviceOp.name.value];
+    const variables = Util.inScopeVariables(serviceOp.input);
+    const input = withoutSourceAnnotations(serviceOp.input);
+    const body = input.type === 'project' ? input : AF.createProject(input, variables);
+    const stream = await engine.comunica.queryBindings(body, engine.context);
+    const rows = await stream.toArray();
+    return {
+      type: 'values',
+      variables,
+      bindings: rows.map(row =>
+        Object.fromEntries([...row].map(([variable, term]) => ['?' + variable.value, term])),
+      ),
+    };
+  }
+
+  runNested(operation, context) {
+    this.engine ??= new QueryEngine();
+    const nested = Promise.resolve(operation).then(op => {
+      // Comunica tags the root with the source it was assigned to; drop that so the nested engine assigns afresh.
+      const { metadata: _assigned, ...unassigned } = op;
+      return this.engine.queryBindings(unassigned, context);
+    });
     const stream = new TransformIterator(() => nested, { autoStart: false });
     nested.then(
       inner => inner.getProperty('metadata', metadata => stream.setProperty('metadata', metadata)),
-      error => stream.destroy(error),
+      () => stream.setProperty('metadata', NO_METADATA), // the failure itself is raised when the stream is read
     );
     return stream;
   }
@@ -155,6 +228,59 @@ export class DuckDBQuerySource {
   toString() {
     return 'DuckDBQuerySource';
   }
+}
+
+/** Names of the SERVICE operations in an algebra tree (any object carrying a `type` is an operation). */
+function serviceNames(node, found = []) {
+  if (Array.isArray(node)) node.forEach(item => serviceNames(item, found));
+  else if (node?.type) {
+    if (node.type === 'service') found.push(node.name?.value);
+    Object.values(node).forEach(value => typeof value === 'object' && serviceNames(value, found));
+  }
+  return found;
+}
+
+/**
+ * A copy of the tree without Comunica's `metadata` (source assignments of the query it came from) and without GRAPH
+ * wrappers: the static files hold a default graph only, so a SERVICE body's GRAPH <g> { ... } reads that graph.
+ */
+function withoutSourceAnnotations(node) {
+  if (Array.isArray(node)) return node.map(withoutSourceAnnotations);
+  if (node?.type === 'graph') return withoutSourceAnnotations(node.input);
+  if (node?.type === 'pattern') return AF.createPattern(node.subject, node.predicate, node.object);
+  if (!node?.type || node.termType) return node;
+  return Object.fromEntries(
+    Object.entries(node)
+      .filter(([key]) => key !== 'metadata')
+      .map(([key, value]) => [key, typeof value === 'object' ? withoutSourceAnnotations(value) : value]),
+  );
+}
+
+/** Whether a SERVICE operation occurs in the tree. */
+const hasService = node =>
+  Array.isArray(node)
+    ? node.some(hasService)
+    : !!node?.type &&
+      (node.type === 'service' || Object.values(node).some(v => typeof v === 'object' && hasService(v)));
+
+/**
+ * Rebuilds the tree with each top-level SERVICE operation replaced by `await replace(service)`. Subtrees without a
+ * SERVICE are kept as they are (RDF/JS quads are class instances that must not be copied).
+ */
+async function replaceServices(node, replace) {
+  if (!hasService(node)) return node;
+  if (Array.isArray(node)) return Promise.all(node.map(item => replaceServices(item, replace)));
+  if (node.type === 'service') return replace(node);
+  const copy = { ...node };
+  for (const [key, value] of Object.entries(node)) {
+    if (typeof value === 'object') copy[key] = await replaceServices(value, replace);
+  }
+  return copy;
+}
+
+/** True if every SERVICE in the operation is mapped to a source; an unmapped one would be fetched over the network. */
+function coversServices(operation, services) {
+  return !!services && serviceNames(operation).every(name => name && services[name]);
 }
 
 export function sourceContext(source, guard) {

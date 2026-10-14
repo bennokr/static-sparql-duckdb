@@ -9,7 +9,9 @@ const DIST = resolve('node_modules/@duckdb/duckdb-wasm/dist');
  * DuckDB-Wasm's BROWSER_RUNTIME (XHR-based HTTP reads) loaded inside Node. It sniffs `window`/`self`, so those are
  * faked only while the module loads. Used to test HTTP range reads without a browser.
  */
+let browserRuntime;
 function loadBrowserRuntime() {
+  if (browserRuntime) return browserRuntime; // shared by every database opened in this process
   const saved = { window: globalThis.window, self: globalThis.self, flag: globalThis.JS_SHA256_NO_NODE_JS };
   Object.assign(globalThis, { window: globalThis, self: globalThis, JS_SHA256_NO_NODE_JS: true });
   const runtime = require(resolve(DIST, 'duckdb-browser-blocking.cjs')).BROWSER_RUNTIME;
@@ -17,6 +19,7 @@ function loadBrowserRuntime() {
   runtime._fileInfoCache.clear();
   runtime._files.clear();
   runtime._globalFileInfo = null;
+  browserRuntime = runtime;
   return runtime;
 }
 
@@ -49,21 +52,27 @@ function wrapConnection(db) {
 
 /**
  * Opens a database with DuckDB-Wasm in Node: from a file read into memory (`path`), or over HTTP range reads (`url`).
- * `browserRuntime` selects the browser's XHR file access instead of Node's.
+ * `browserRuntime` selects the browser's XHR file access instead of Node's. `name` is the file name inside
+ * DuckDB-Wasm; give each database a different one to open several at once.
  */
-export async function openWasm({ path, url, browserRuntime = false }) {
+export async function openWasm({
+  path,
+  url,
+  browserRuntime: useBrowserRuntime = false,
+  name = 'graph.duckdb',
+}) {
   const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
-  const runtime = browserRuntime ? loadBrowserRuntime() : duckdb.NODE_RUNTIME;
+  const runtime = useBrowserRuntime ? loadBrowserRuntime() : duckdb.NODE_RUNTIME;
   const bundles = {
     mvp: { mainModule: DIST + '/duckdb-mvp.wasm' },
     eh: { mainModule: DIST + '/duckdb-eh.wasm' },
   };
   const db = await duckdb.createDuckDB(bundles, new duckdb.VoidLogger(), runtime);
   await db.instantiate();
-  if (url) db.registerFileURL('graph.duckdb', url, duckdb.DuckDBDataProtocol.HTTP, true);
-  else db.registerFileBuffer('graph.duckdb', new Uint8Array(await readFile(path)));
+  if (url) db.registerFileURL(name, url, duckdb.DuckDBDataProtocol.HTTP, true);
+  else db.registerFileBuffer(name, new Uint8Array(await readFile(path)));
   db.open({
-    path: 'graph.duckdb',
+    path: name,
     accessMode: duckdb.DuckDBAccessMode.READ_ONLY,
     ...(url ? HTTP_OPEN_OPTIONS : {}),
   });
