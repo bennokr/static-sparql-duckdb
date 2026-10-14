@@ -3,21 +3,15 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { StaticRdfEngine } from '../../src/index.node.mjs';
 const [database, file, outFile] = process.argv.slice(2);
 const engine = await StaticRdfEngine.create({ database });
-const canon = t =>
-  t === null || t === undefined
-    ? null
-    : t.termType === 'NamedNode'
-      ? ['I', t.value]
-      : t.termType === 'BlankNode'
-        ? ['B', '_']
-        : [
-            'L',
-            t.value,
-            t.datatype?.value === 'http://www.w3.org/2001/XMLSchema#string' || t.language
-              ? ''
-              : (t.datatype?.value ?? ''),
-            t.language ?? '',
-          ];
+const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
+const literalDatatype = t =>
+  t.datatype?.value === XSD_STRING || t.language ? '' : (t.datatype?.value ?? '');
+const canon = t => {
+  if (t === null || t === undefined) return null;
+  if (t.termType === 'NamedNode') return ['I', t.value];
+  if (t.termType === 'BlankNode') return ['B', '_'];
+  return ['L', t.value, literalDatatype(t), t.language ?? ''];
+};
 const started = Date.now();
 let rec;
 try {
