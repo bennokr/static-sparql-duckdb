@@ -1,0 +1,13 @@
+{
+  "prefixes": {
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+    "rh": "http://rdf.rhea-db.org/"
+  },
+  "search": { "keyword": ["rh:equation", "rh:name"], "prefix": ["rh:name"], "fuzzy": [] },
+  "filters": {
+    "numeric": [],
+    "integer": ["rh:id", "rh:charge", "rh:curatedOrder"],
+    "date": [],
+    "boolean": ["rh:isTransport", "rh:isChemicallyBalanced"]
+  }
+}
