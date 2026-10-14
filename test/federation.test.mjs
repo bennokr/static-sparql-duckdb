@@ -52,3 +52,20 @@ test('a SERVICE without a mapped database fails instead of reaching the network'
     await graph.db.close?.();
   }
 });
+
+test('the deadline of the calling query also stops the other database', async () => {
+  const main = await StaticRdfEngine.create({ database: 'build/bsbm-100.duckdb', timeoutMs: 400 });
+  const other = await StaticRdfEngine.create({ database: 'build/bsbm-100.duckdb' });
+  main.attachService(OTHER, other);
+  try {
+    // a cross product on the other database: far more work than the deadline allows
+    const query = `SELECT ?a ?b WHERE { SERVICE <${OTHER}> { ?s1 ?p1 ?a . ?s2 ?p2 ?b } }`;
+    await assert.rejects(async () => (await main.queryBindings(query)).toArray(), /deadline/);
+    const settled = other.source.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(other.source.calls.length, settled, 'no further statements after the deadline');
+  } finally {
+    await main.close();
+    await other.close();
+  }
+});

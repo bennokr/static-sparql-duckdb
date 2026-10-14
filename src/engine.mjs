@@ -35,7 +35,11 @@ export class StaticRdfEngine {
   }
   /** Runs a Comunica query under a deadline (`timeoutMs`, default 120 s, 0 disables); see Guard. */
   guarded(method, sparql) {
-    const guard = new Guard(this.timeoutMs, () => this.executor.interrupt?.());
+    const interrupt = () =>
+      [this, ...Object.values(this.services).map(service => service.engine)].forEach(e =>
+        e.executor.interrupt?.(),
+      );
+    const guard = new Guard(this.timeoutMs, interrupt);
     return guard.run(() => this.comunica[method](localizeTextSearch(sparql), this.context.set(GUARD, guard)));
   }
   /** Returns a Comunica BindingsStream (RDF/JS terms). */

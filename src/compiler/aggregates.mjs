@@ -16,6 +16,9 @@ const numericRef = (fragment, numericType, termSql) => ({
   native: { sql: fragment, type: 'numeric', numericType },
 });
 
+/** What identifies a term: its dictionary id, or its encoded form for a value the dictionary may not hold. */
+const identity = ref => (ref.kind === 'computed' ? ref.termSql : ref.id);
+
 function countAggregate(bindings, agg) {
   const argument = agg.expression;
   let counted;
@@ -24,8 +27,9 @@ function countAggregate(bindings, agg) {
     counted = raw('*');
   } else if (isVariable(argument)) {
     const ref = bindings.get(argument.term.value);
-    if (!ref || ref.kind !== 'term') unsupported('COUNT over a computed or unknown variable');
-    counted = sql`${raw(agg.distinct ? 'DISTINCT ' : '')}${ref.id}`;
+    if (!ref || !['term', 'computed'].includes(ref.kind))
+      unsupported('COUNT over a score or unknown variable');
+    counted = sql`${raw(agg.distinct ? 'DISTINCT ' : '')}${identity(ref)}`;
   } else {
     return unsupported('COUNT over an expression');
   }
@@ -123,9 +127,9 @@ export function compileAggregation(ctx, relation, { group, above }) {
   const groupKeys = [];
   for (const variable of group.variables) {
     const ref = relation.bindings.get(variable.value);
-    if (!ref || ref.kind !== 'term') unsupported('GROUP BY on an unknown or computed variable');
+    if (!ref || !['term', 'computed'].includes(ref.kind)) unsupported('GROUP BY on an unknown variable');
     outputs.set(variable.value, ref);
-    groupKeys.push(ref.id);
+    groupKeys.push(identity(ref));
   }
   for (const agg of group.aggregates) {
     outputs.set(agg.variable.value, compileAggregate(ctx, relation.bindings, agg));

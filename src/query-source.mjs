@@ -39,6 +39,7 @@ const FULL_SHAPE = [
     'group',
     'extend',
     'values',
+    'path',
   ],
   'expression',
 ];
@@ -184,7 +185,7 @@ export class DuckDBQuerySource {
    */
   federate(operation, services, guard) {
     this.engine ??= new QueryEngine();
-    const resolved = replaceServices(operation, serviceOp => this.materialize(serviceOp, services));
+    const resolved = replaceServices(operation, serviceOp => this.materialize(serviceOp, services, guard));
     this.nested ??= new DuckDBQuerySource(this.executor, this.manifest, {
       ...this.options,
       nested: true,
@@ -194,12 +195,16 @@ export class DuckDBQuerySource {
   }
 
   /** Runs one SERVICE body on its database and returns the solutions as a `values` operation. */
-  async materialize(serviceOp, services) {
+  async materialize(serviceOp, services, guard) {
     const { engine } = services[serviceOp.name.value];
     const variables = Util.inScopeVariables(serviceOp.input);
     const input = withoutSourceAnnotations(serviceOp.input);
     const body = input.type === 'project' ? input : AF.createProject(input, variables);
-    const stream = await engine.comunica.queryBindings(body, engine.context);
+    // the caller's deadline also bounds the other database's work
+    const stream = await engine.comunica.queryBindings(
+      body,
+      guard ? engine.context.set(GUARD, guard) : engine.context,
+    );
     const rows = await stream.toArray();
     return {
       type: 'values',

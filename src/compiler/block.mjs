@@ -1,8 +1,8 @@
 import { unsupported } from './errors.mjs';
 import { compileExpression } from './expressions.mjs';
 import { FromItem, Select } from './select.mjs';
-import { join, param, raw, sql } from './sql.mjs';
-import { encodeTerm } from '../terms.mjs';
+import { raw, sql } from './sql.mjs';
+import { addPath, addValues } from './inline.mjs';
 import { isDescriptorPattern, parseTextSearch, readDescriptor, searchSql } from './text-search.mjs';
 
 /** Merges a second binding of the same variable into the first (typed/plain flags carry over). */
@@ -174,46 +174,6 @@ export class Block {
     if (score) this.bind(score, { id: raw(alias + '.score'), kind: 'score' });
   }
 
-  /**
-   * An inline VALUES table (e.g. the result of a federated SERVICE) joined into the statement. Each term is mapped to
-   * its dictionary id by one hash join on `terms` (NULL if it is not in the dictionary: it then matches no triple),
-   * and its encoded form travels along as `termSql` so that values the dictionary lacks (computed counts, say) can still
-   * be returned. Such variables are marked `computed` once the block is complete and can only be projected.
-   * UNDEF cells are left to Comunica.
-   */
-  addValues(op) {
-    const names = op.variables.map(v => v.value);
-    if (!op.bindings.length) unsupported('Empty VALUES');
-    const rows = op.bindings.map(binding =>
-      names.map(name => {
-        if (!binding['?' + name]) unsupported('VALUES with UNDEF');
-        return param(encodeTerm(binding['?' + name]));
-      }),
-    );
-    const alias = this.ctx.fresh('val');
-    const column = i => raw(`${alias}r.k${i}`);
-    const joins = names.map(
-      (_, i) =>
-        sql` LEFT JOIN terms ${raw(`${alias}t${i}`)} ON ${raw(`${alias}t${i}`)}.h=md5_number_lower(${column(i)}) AND ${raw(`${alias}t${i}`)}.term=${column(i)}`,
-    );
-    const select = join(
-      names.flatMap((_, i) => [raw(`${alias}t${i}.id AS c${i}`), sql`${column(i)} AS ${raw(`k${i}`)}`]),
-      ',',
-    );
-    const values = join(
-      rows.map(row => sql`(${join(row, ',')})`),
-      ',',
-    );
-    const columns = names.map((_, i) => 'k' + i).join(',');
-    const table = sql`(SELECT ${select} FROM (VALUES ${values}) AS ${raw(`${alias}r(${columns})`)}${join(joins, '')})`;
-    this.from.push(new FromItem(table, alias));
-    names.forEach((name, i) => {
-      const ref = { id: raw(`${alias}.c${i}`), kind: 'term', termSql: raw(`${alias}.k${i}`) };
-      this.valuesRefs.set(name, ref);
-      this.bind({ termType: 'Variable', value: name }, ref);
-    });
-  }
-
   /** Walks a join/bgp/filter tree, collecting patterns, services and filters. */
   visit(op) {
     switch (op.type) {
@@ -231,7 +191,9 @@ export class Block {
       case 'service':
         return this.addService(op);
       case 'values':
-        return this.addValues(op);
+        return addValues(this, op);
+      case 'path':
+        return addPath(this, op);
       case 'union':
         return unsupported('UNION nested inside joins or filters');
       default:
