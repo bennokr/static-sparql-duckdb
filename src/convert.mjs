@@ -4,7 +4,8 @@ import { mkdir, stat, unlink } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { openNative } from './native.mjs';
-import { encodeTerm, XSD } from './terms.mjs';
+import { XSD } from './terms.mjs';
+import { Dictionary } from './dictionary.mjs';
 import { typedTableSpecs } from './typed-tables.mjs';
 
 const SEARCH_MODES = ['keyword', 'prefix', 'fuzzy'];
@@ -29,58 +30,18 @@ export function expandConfig(config) {
   };
 }
 
-// Lookup is by md5 hash instead of UNIQUE(term): a string ART index costs ~3x the table itself. Rows are written
-// ordered by h, so equality on h prunes via zonemaps; PRIMARY KEY(id) serves id -> term decoding.
-const SCHEMA = `
-  CREATE TABLE terms(id UINTEGER PRIMARY KEY, term VARCHAR NOT NULL, h UBIGINT NOT NULL,
-    language VARCHAR, datatype VARCHAR);
+// Layout 'hash' (default): lookup by md5 hash, not UNIQUE(term) (a string ART index costs ~3x the table). Rows are
+// ordered by h, so equality on h prunes via zonemaps; PRIMARY KEY(id) serves id -> term.
+// Layout 'lexical': ids follow term order, so the terms of a result sit in neighbouring blocks and id ranges prune via
+// zonemaps without an index. Constants go through term_hash(h, id); a second triple copy is ordered by subject.
+const schema = layout => `
+  CREATE TABLE terms(id UINTEGER ${layout === 'lexical' ? 'NOT NULL' : 'PRIMARY KEY'}, term VARCHAR NOT NULL,
+    ${layout === 'lexical' ? '' : 'h UBIGINT NOT NULL,'} language VARCHAR, datatype VARCHAR);
   CREATE TEMP TABLE terms_raw(id UINTEGER, term VARCHAR);
   CREATE TABLE triples(s UINTEGER NOT NULL, p UINTEGER NOT NULL, o UINTEGER NOT NULL);
   CREATE TEMP TABLE term_meta(id UINTEGER, lexical VARCHAR, datatype VARCHAR, language VARCHAR);
   CREATE TABLE search_documents(id UINTEGER PRIMARY KEY, keyword VARCHAR, prefix VARCHAR, fuzzy VARCHAR);
   CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR);`;
-
-/** Assigns dictionary ids to terms while streaming them into the raw tables. */
-class Dictionary {
-  constructor() {
-    this.ids = new Map();
-    this.terms = new Map();
-  }
-
-  async open(connection) {
-    this.raw = await connection.createAppender('terms_raw');
-    this.meta = await connection.createAppender('term_meta');
-  }
-
-  idOf(term) {
-    const key = encodeTerm(term);
-    if (!this.ids.has(key)) this.add(key, term);
-    return this.ids.get(key);
-  }
-
-  add(key, term) {
-    const id = this.ids.size + 1;
-    this.ids.set(key, id);
-    this.terms.set(id, term);
-    this.raw.appendUInteger(id);
-    this.raw.appendVarchar(key);
-    this.raw.endRow();
-    this.meta.appendUInteger(id);
-    this.meta.appendVarchar(term.value);
-    this.meta.appendVarchar(term.datatype?.value ?? '');
-    this.meta.appendVarchar(term.language ?? '');
-    this.meta.endRow();
-  }
-
-  predicateIds(iris) {
-    return iris.map(iri => this.ids.get(encodeTerm({ termType: 'NamedNode', value: iri }))).filter(Boolean);
-  }
-
-  close() {
-    this.raw.closeSync();
-    this.meta.closeSync();
-  }
-}
 
 /** Streams the quads into `triples` (as a set) and returns the number of duplicates dropped. */
 async function loadTriples(db, quads, dictionary) {
@@ -102,16 +63,26 @@ async function loadTriples(db, quads, dictionary) {
   return duplicates;
 }
 
-async function sortTables(db) {
-  await db.exec(
-    `INSERT INTO terms
-      SELECT r.id, r.term, md5_number_lower(r.term) AS h, m.language, m.datatype
-      FROM terms_raw r JOIN term_meta m ON m.id=r.id ORDER BY h;
-      DROP TABLE terms_raw;`,
-  );
+async function sortTables(db, layout) {
+  if (layout === 'lexical') {
+    await db.exec(
+      `INSERT INTO terms SELECT r.id, r.term, m.language, m.datatype FROM terms_raw r JOIN term_meta m ON m.id=r.id ORDER BY r.id;
+      DROP TABLE terms_raw;
+      CREATE TABLE term_hash AS SELECT md5_number_lower(term) AS h, id FROM terms ORDER BY h;`,
+    );
+  } else {
+    await db.exec(
+      `INSERT INTO terms
+        SELECT r.id, r.term, md5_number_lower(r.term) AS h, m.language, m.datatype
+        FROM terms_raw r JOIN term_meta m ON m.id=r.id ORDER BY h;
+        DROP TABLE terms_raw;`,
+    );
+  }
   await db.exec(
     'CREATE TABLE sorted_triples AS SELECT * FROM triples ORDER BY p,s,o; DROP TABLE triples; ALTER TABLE sorted_triples RENAME TO triples;',
   );
+  if (layout === 'lexical')
+    await db.exec('CREATE TABLE triples_spo AS SELECT * FROM triples ORDER BY s,p,o;');
 }
 
 async function buildSearchDocuments(db, dictionary, search) {
@@ -184,17 +155,25 @@ async function prepareOutput(output) {
   });
 }
 
-async function writeDatabase(db, { quads, expanded, inputSha256 }) {
+async function writeDatabase(db, { quads, expanded, inputSha256, layout }) {
   const dictionary = new Dictionary();
   await dictionary.open(db.connection);
+  if (layout === 'lexical') dictionary.presort(quads);
   const duplicateTriples = await loadTriples(db, quads, dictionary);
   dictionary.close();
-  await sortTables(db);
+  await sortTables(db, layout);
   await buildSearchDocuments(db, dictionary, expanded.search);
   const typedPredicates = await buildTypedTables(db, dictionary, expanded);
-  const tables = ['terms', 'triples', 'search_documents', ...typedTableSpecs(expanded).map(s => s.table)];
+  const tables = [
+    'terms',
+    'triples',
+    'search_documents',
+    ...(layout === 'lexical' ? ['term_hash', 'triples_spo'] : []),
+    ...typedTableSpecs(expanded).map(s => s.table),
+  ];
   const manifest = {
     schemaVersion: 3,
+    layout,
     config: expanded,
     typedPredicates,
     stringPredicates: await findStringPredicates(db, dictionary),
@@ -243,8 +222,9 @@ export async function convert({ input, output, config }) {
   });
   try {
     await db.exec('INSTALL fts; LOAD fts; BEGIN;');
-    await db.exec(SCHEMA);
-    const manifest = await writeDatabase(db, { quads, expanded: expandConfig(config), inputSha256 });
+    const layout = config.layout ?? 'hash';
+    await db.exec(schema(layout));
+    const manifest = await writeDatabase(db, { quads, expanded: expandConfig(config), inputSha256, layout });
     await db.exec('COMMIT; CHECKPOINT;');
     db.close();
     return {

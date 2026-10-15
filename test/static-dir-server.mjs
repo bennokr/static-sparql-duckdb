@@ -18,5 +18,7 @@ http
     }
   })
   .listen(0, '127.0.0.1', function () {
-    process.send({ port: this.address().port });
+    const { port } = this.address();
+    console.log(JSON.stringify({ port }));
+    process.send?.({ port });
   });

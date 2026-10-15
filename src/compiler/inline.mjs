@@ -26,10 +26,13 @@ export function addValues(block, op) {
   );
   const alias = block.ctx.fresh('val');
   const column = i => raw(`${alias}r.k${i}`);
-  const joins = names.map(
-    (_, i) =>
-      sql` LEFT JOIN terms ${raw(`${alias}t${i}`)} ON ${raw(`${alias}t${i}`)}.h=md5_number_lower(${column(i)}) AND ${raw(`${alias}t${i}`)}.term=${column(i)}`,
-  );
+  const lexical = block.ctx.manifest.layout === 'lexical';
+  const joins = names.map((_, i) => {
+    const t = raw(`${alias}t${i}`);
+    return lexical
+      ? sql` LEFT JOIN (term_hash ${raw(`${alias}h${i}`)} JOIN terms ${t} ON ${t}.id=${raw(`${alias}h${i}`)}.id) ON ${raw(`${alias}h${i}`)}.h=md5_number_lower(${column(i)}) AND ${t}.term=${column(i)}`
+      : sql` LEFT JOIN terms ${t} ON ${t}.h=md5_number_lower(${column(i)}) AND ${t}.term=${column(i)}`;
+  });
   const select = join(
     names.flatMap((_, i) => [raw(`${alias}t${i}.id AS c${i}`), sql`${column(i)} AS ${raw(`k${i}`)}`]),
     ',',

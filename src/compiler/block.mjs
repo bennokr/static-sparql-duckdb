@@ -127,6 +127,12 @@ export class Block {
     else this.optionalBlock(right);
   }
 
+  /** The subject-ordered copy serves patterns that name the subject or leave the predicate open. */
+  tripleTable(p) {
+    const bySubject = p.subject.termType !== 'Variable' || p.predicate.termType === 'Variable';
+    return this.ctx.manifest.layout === 'lexical' && bySubject ? 'triples_spo' : 'triples';
+  }
+
   addPattern(p) {
     if (isDescriptorPattern(p)) {
       this.descriptors.push(p);
@@ -134,7 +140,7 @@ export class Block {
     }
     if (p.graph.termType !== 'DefaultGraph') unsupported('Named graphs');
     const alias = this.ctx.fresh('t');
-    const owner = new FromItem(raw('triples'), alias);
+    const owner = new FromItem(raw(this.tripleTable(p)), alias);
     this.from.push(owner);
     const namedPredicate = p.predicate.termType === 'NamedNode' ? p.predicate.value : undefined;
     for (const [key, column] of [

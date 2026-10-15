@@ -18,6 +18,8 @@ export class SqlContext {
   /** SQL subquery resolving a constant RDF term to its dictionary id (hash lookup prunes via zonemaps). */
   termId(term) {
     const key = encodeTerm(term);
+    if (this.manifest.layout === 'lexical')
+      return sql`(SELECT x.id FROM term_hash x WHERE x.h=md5_number_lower(${param(key)}) AND (SELECT term FROM terms WHERE id=x.id)=${param(key)})`;
     return sql`(SELECT id FROM terms WHERE h=md5_number_lower(${param(key)}) AND term=${param(key)})`;
   }
 }

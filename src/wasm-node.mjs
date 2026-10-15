@@ -1,9 +1,10 @@
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 
 const require = createRequire(import.meta.url);
-const DIST = resolve('node_modules/@duckdb/duckdb-wasm/dist');
+const DIST = fileURLToPath(new URL('../node_modules/@duckdb/duckdb-wasm/dist', import.meta.url));
 
 /**
  * DuckDB-Wasm's BROWSER_RUNTIME (XHR-based HTTP reads) loaded inside Node. It sniffs `window`/`self`, so those are
