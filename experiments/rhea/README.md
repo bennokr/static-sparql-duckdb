@@ -19,12 +19,12 @@ tuned per query. The `results*.json` files are generated and not in version cont
 
 ## Local file, 106 non-federated queries (`cmp.json`)
 
-| outcome | count |
-|---|---|
-| identical to the oracle | 81 (69 with rows, 12 both empty) |
-| differs at the 16th digit (31, 42: `AVG` is DOUBLE, the oracle computes an exact decimal) | 2 |
-| deadline (55 s, a clean `QueryTimeoutError`, no hang) | 19 |
-| the oracle times out (17, 99) or the example is invalid (37, 103) | 4 |
+| outcome                                                                                   | count                            |
+| ----------------------------------------------------------------------------------------- | -------------------------------- |
+| identical to the oracle                                                                   | 81 (69 with rows, 12 both empty) |
+| differs at the 16th digit (31, 42: `AVG` is DOUBLE, the oracle computes an exact decimal) | 2                                |
+| deadline (55 s, a clean `QueryTimeoutError`, no hang)                                     | 19                               |
+| the oracle times out (17, 99) or the example is invalid (37, 103)                         | 4                                |
 
 Median 1.2 s per identical query, 90th percentile 18 s, slowest 42 s. 87 of the 106 queries went through at least one
 Comunica fallback; the usual reason is `BIND` outside an aggregate (algebra `extend`), which is not compiled.
@@ -41,11 +41,11 @@ human proteome, only the predicates the queries use; built by pyvkg's `federatio
 replaces the clause as an inline `VALUES` table, which is then joined to the Rhea file in one statement. The query never
 reaches the network: a `SERVICE` without a mapped database fails.
 
-| | native | HTTP range requests |
-|---|---|---|
-| identical to the oracle | 12, 13, 112, 113, 114, 115 (empty), 116 | the same 7 |
-| deadline (120 s) | 110, 111, 117, 19, 94 | the same 5 |
-| not checkable (the oracle fails) | 11 | 11 |
+|                                  | native                                  | HTTP range requests |
+| -------------------------------- | --------------------------------------- | ------------------- |
+| identical to the oracle          | 12, 13, 112, 113, 114, 115 (empty), 116 | the same 7          |
+| deadline (120 s)                 | 110, 111, 117, 19, 94                   | the same 5          |
+| not checkable (the oracle fails) | 11                                      | 11                  |
 
 Native time 1-4 s per matching query; 6-11 s over HTTP (the test transport starts a `curl` per range request).
 
@@ -57,15 +57,15 @@ per-binding evaluation); 117 and 94 run `rdfs:subClassOf+` over ChEBI as many sm
 
 File 128 MB. Opening it costs 0.35 MB. Measured over the 83 queries that finished, 20 timed out:
 
-| query | file read |
-|---|---|
-| one property of one known entity | 4.1 MB (3%) |
-| all 20 properties of one entity | 14.4 MB (11%) |
-| 4 hops from one entity (4 result rows) | 39.6 MB (31%) |
-| one SQL statement, up to 10 result cells | median 31% (29-97%) |
-| one SQL statement, more than 10 result cells | median 80% (77-93%) |
-| several statements (Comunica joins), up to 10 result cells | median 44% (12-97%) |
-| 100 or more result cells | 75-100% for nearly all (up to the whole file) |
+| query                                                      | file read                                     |
+| ---------------------------------------------------------- | --------------------------------------------- |
+| one property of one known entity                           | 4.1 MB (3%)                                   |
+| all 20 properties of one entity                            | 14.4 MB (11%)                                 |
+| 4 hops from one entity (4 result rows)                     | 39.6 MB (31%)                                 |
+| one SQL statement, up to 10 result cells                   | median 31% (29-97%)                           |
+| one SQL statement, more than 10 result cells               | median 80% (77-93%)                           |
+| several statements (Comunica joins), up to 10 result cells | median 44% (12-97%)                           |
+| 100 or more result cells                                   | 75-100% for nearly all (up to the whole file) |
 
 The 7,203-row `VALUES` table of query 12 joined with Rhea reads 120 MB. The result size is the main predictor, and a model
 fitted on it explains the data only after fitting (median error 14 percentage points on the same queries it was fitted
