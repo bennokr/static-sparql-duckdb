@@ -12,8 +12,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { StaticRdfEngine as NodeEngine } from '../../src/index.node.mjs';
 import { StaticRdfEngine as Core } from '../../src/engine.mjs';
-import { openWasm } from '../../src/wasm-node.mjs';
-import { installXhrTestTransport } from '../../test/xhr-test-transport.mjs';
+import { openWasmThread } from './wasm-thread.mjs';
 
 const [examples, rheaDb, uniprotDb, oracleFile, outFile, ...flags] = process.argv.slice(2);
 const http = flags.includes('--http');
@@ -54,36 +53,30 @@ async function openEngines() {
 }
 
 async function openHttpEngines() {
-  const transport = installXhrTestTransport();
   const servers = [];
-  const serve = async file => {
+  const open = async (file, name) => {
     const server = fork(new URL('../../test/range-server.mjs', import.meta.url), [resolve(file)], {
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     const [{ port }] = await once(server, 'message');
     servers.push(server);
-    return port;
-  };
-  const open = async (file, name) => {
-    const port = await serve(file);
-    const executor = await openWasm({
-      url: `http://127.0.0.1:${port}/graph.duckdb`,
-      browserRuntime: true,
-      name,
-    });
-    return { engine: await Core.fromExecutor(executor), port };
+    const executor = await openWasmThread(`http://127.0.0.1:${port}/graph.duckdb`, name);
+    return { engine: await Core.fromExecutor(executor), executor };
   };
   const [a, b] = [await open(rheaDb, 'rhea.duckdb'), await open(uniprotDb, 'uniprot.duckdb')];
-  const byPort = port => transport.requests.filter(r => r.url.includes(`:${port}/`));
+  const total = (executor, field) => executor.log.reduce((n, r) => n + (field ? r[field] : 1), 0);
   return {
     rhea: a.engine,
     uniprot: b.engine,
-    close: () => servers.forEach(s => s.send('close')),
+    close: () => {
+      servers.forEach(s => s.send('close'));
+      return Promise.all([a.executor.close(), b.executor.close()]);
+    },
     requests: () => ({
-      rheaRequests: byPort(a.port).length,
-      rheaBytes: byPort(a.port).reduce((n, r) => n + r.bytes, 0),
-      uniprotRequests: byPort(b.port).length,
-      uniprotBytes: byPort(b.port).reduce((n, r) => n + r.bytes, 0),
+      rheaRequests: total(a.executor),
+      rheaBytes: total(a.executor, 'bytes'),
+      uniprotRequests: total(b.executor),
+      uniprotBytes: total(b.executor, 'bytes'),
     }),
   };
 }
@@ -159,6 +152,10 @@ for (const file of (await readdir(examples)).filter(f => f.endsWith('.ttl')).sor
   } catch (e) {
     record.status = e.name === 'QueryTimeoutError' ? 'timeout' : 'error';
     record.info = String(e.message).slice(0, 200);
+    const failed = [engines.rhea, engines.uniprot].flatMap(engine =>
+      engine.source.calls.filter(call => call.error),
+    );
+    if (failed.length) record.failedSql = failed.map(call => call.sql.replace(/\s+/g, ' ').slice(0, 300));
   }
   const after = engines.requests();
   Object.assign(record, {
@@ -181,5 +178,5 @@ for (const file of (await readdir(examples)).filter(f => f.endsWith('.ttl')).sor
   );
 }
 await writeFile(outFile, JSON.stringify({ http, boot: baseline, results }, null, 1));
-engines.close();
+await engines.close();
 process.exit(0);

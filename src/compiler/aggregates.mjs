@@ -6,9 +6,12 @@ import { raw, sql } from './sql.mjs';
 
 const NUMERIC_TYPES = new Set(['integer', 'decimal', 'float', 'double']);
 
-/** A dictionary-encoded literal built in SQL, in the same JSON form `encodeTerm` produces. */
-const literalSql = (lexical, datatype) =>
-  sql`json_array('L', ${lexical}, '', ${raw(`'${XSD}${datatype}'`)})::VARCHAR`;
+/**
+ * A dictionary-encoded numeric literal built in SQL, in the same JSON form `encodeTerm` produces. The lexical form of
+ * a number needs no JSON escaping, and plain concatenation avoids the JSON extension, which DuckDB-Wasm would have to
+ * download on first use.
+ */
+const literalSql = (lexical, datatype) => sql`'["L","' || ${lexical} || '","","${raw(XSD + datatype)}"]'`;
 
 const numericRef = (fragment, numericType, termSql) => ({
   kind: 'aggregate',
