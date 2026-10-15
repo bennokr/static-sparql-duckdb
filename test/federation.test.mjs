@@ -35,6 +35,27 @@ test('SERVICE answered from another static database; the rest runs on this one',
   }
 });
 
+test('a SERVICE body with a property path joins as one statement (its intermediate variables are not columns)', async () => {
+  const main = await StaticRdfEngine.create({ database: 'build/bsbm-100.duckdb' });
+  const other = await StaticRdfEngine.create({ database: 'build/bsbm-100.duckdb' });
+  main.attachService(OTHER, other);
+  const store = await storeFromFile('fixtures/bsbm-100.nt');
+  try {
+    const body =
+      '{ ?p bsbm:producer/rdfs:label ?producerLabel } UNION { ?p bsbm:producer/bsbm:country ?producerLabel }';
+    const federated =
+      HEAD + `SELECT ?p ?producerLabel ?label WHERE { SERVICE <${OTHER}> { ${body} } ?p rdfs:label ?label }`;
+    const single = HEAD + `SELECT ?p ?producerLabel ?label WHERE { ${body} . ?p rdfs:label ?label }`;
+    const rows = await (await main.queryBindings(federated)).toArray();
+    assert.ok(rows.length > 50);
+    assert.deepEqual(bag(rows), bag(await reference(single, store)));
+    assert.equal(main.source.calls.length, 1, 'the materialised table is joined inside one statement');
+  } finally {
+    await main.close();
+    await other.close();
+  }
+});
+
 test('a SERVICE without a mapped database fails instead of reaching the network', async () => {
   const graph = await openGraph('build/bsbm-100.duckdb');
   const engine = await StaticRdfEngine.create({ database: 'build/bsbm-100.duckdb' });

@@ -185,19 +185,39 @@ export class DuckDBQuerySource {
    */
   federate(operation, services, guard) {
     this.engine ??= new QueryEngine();
-    const resolved = replaceServices(operation, serviceOp => this.materialize(serviceOp, services, guard));
+    const visible = variablesOutsideServices(operation);
+    const resolved = replaceServices(operation, serviceOp =>
+      this.materialize(serviceOp, services, guard, visible),
+    );
     this.nested ??= new DuckDBQuerySource(this.executor, this.manifest, {
       ...this.options,
       nested: true,
       calls: this.calls,
     });
-    return this.runNested(resolved, sourceContext(this.nested, guard));
+    // With the SERVICEs gone the rest is ordinary algebra with inline tables: compile it into one statement
+    // when the compiler can, so that the materialised table is joined in the database and not per binding.
+    const stream = new TransformIterator(
+      async () => {
+        const op = await resolved;
+        try {
+          return this.execute(compile(op, this.manifest, this.options), guard);
+        } catch (e) {
+          if (!isFallbackError(e)) throw e;
+          return this.runNested(op, sourceContext(this.nested, guard));
+        }
+      },
+      { autoStart: false },
+    );
+    stream.setProperty('metadata', NO_METADATA);
+    return stream;
   }
 
   /** Runs one SERVICE body on its database and returns the solutions as a `values` operation. */
-  async materialize(serviceOp, services, guard) {
+  async materialize(serviceOp, services, guard, visible) {
     const { engine } = services[serviceOp.name.value];
-    const variables = Util.inScopeVariables(serviceOp.input);
+    // Only variables the rest of the query can see are shipped back: the intermediate variables of property paths
+    // are bound in some UNION branches only, and would turn the table into one with UNDEF cells.
+    const variables = Util.inScopeVariables(serviceOp.input).filter(variable => visible.has(variable.value));
     const input = withoutSourceAnnotations(serviceOp.input);
     const body = input.type === 'project' ? input : AF.createProject(input, variables);
     // the caller's deadline also bounds the other database's work
@@ -206,9 +226,12 @@ export class DuckDBQuerySource {
       guard ? engine.context.set(GUARD, guard) : engine.context,
     );
     const rows = await stream.toArray();
+    // A variable that no row binds (such as the intermediate variables of a property path) is the same as an
+    // absent column, and keeping it would make every row an UNDEF row.
+    const bound = new Set(rows.flatMap(row => [...row].map(([variable]) => variable.value)));
     return {
       type: 'values',
-      variables,
+      variables: variables.filter(variable => bound.has(variable.value)),
       bindings: rows.map(row =>
         Object.fromEntries([...row].map(([variable, term]) => ['?' + variable.value, term])),
       ),
@@ -259,6 +282,31 @@ function withoutSourceAnnotations(node) {
       .filter(([key]) => key !== 'metadata')
       .map(([key, value]) => [key, typeof value === 'object' ? withoutSourceAnnotations(value) : value]),
   );
+}
+
+/**
+ * Names of the variables a SERVICE result is observed through: those mentioned outside every SERVICE, and those
+ * the SERVICE bodies share (a join between two SERVICE clauses).
+ */
+function variablesOutsideServices(operation) {
+  const outside = new Set();
+  const inServices = [];
+  const walk = (node, into) => {
+    if (Array.isArray(node)) return node.forEach(item => walk(item, into));
+    if (!node || typeof node !== 'object') return;
+    if (node.termType === 'Variable') return into.add(node.value);
+    if (node.type === 'service') {
+      const names = new Set();
+      walk(node.input, names);
+      return inServices.push(names);
+    }
+    Object.entries(node).forEach(([key, value]) => key !== 'metadata' && walk(value, into));
+  };
+  walk(operation, outside);
+  const counts = new Map();
+  inServices.forEach(names => names.forEach(name => counts.set(name, (counts.get(name) ?? 0) + 1)));
+  counts.forEach((count, name) => count > 1 && outside.add(name));
+  return outside;
 }
 
 /** Whether a SERVICE operation occurs in the tree. */
