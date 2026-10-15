@@ -1,6 +1,6 @@
 // Federated Rhea <-> UniProt example queries over two static DuckDB files.
 //
-// usage: node experiments/rhea/federation.mjs EXAMPLES_DIR RHEA.duckdb UNIPROT.duckdb ORACLE.json OUT.json [--http] [--only 12,13]
+// usage: node experiments/rhea/federation.mjs EXAMPLES_DIR RHEA.duckdb UNIPROT.duckdb ORACLE.json OUT.json [--http [--extensions MIRROR_DIR]] [--only 12,13]
 //
 // Each SERVICE <uniprot> body runs on the UniProt file, the rest on the Rhea file (StaticRdfEngine.attachService).
 // ORACLE.json comes from pyvkg/experiments/rhea/federation/oracle.py (one RDF store holding both datasets).
@@ -54,13 +54,22 @@ async function openEngines() {
 
 async function openHttpEngines() {
   const servers = [];
+  // DuckDB-Wasm downloads the json extension on first use; MIRROR_DIR holds v<version>/wasm_<bundle>/json.duckdb_extension.wasm
+  let extensionRepository;
+  if (flags.includes('--extensions')) {
+    const server = fork(new URL('../../test/static-dir-server.mjs', import.meta.url), [
+      resolve(flags[flags.indexOf('--extensions') + 1]),
+    ]);
+    servers.push(server);
+    extensionRepository = `http://127.0.0.1:${(await once(server, 'message'))[0].port}`;
+  }
   const open = async (file, name) => {
     const server = fork(new URL('../../test/range-server.mjs', import.meta.url), [resolve(file)], {
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     const [{ port }] = await once(server, 'message');
     servers.push(server);
-    const executor = await openWasmThread(`http://127.0.0.1:${port}/graph.duckdb`, name);
+    const executor = await openWasmThread(`http://127.0.0.1:${port}/graph.duckdb`, name, extensionRepository);
     return { engine: await Core.fromExecutor(executor), executor };
   };
   const [a, b] = [await open(rheaDb, 'rhea.duckdb'), await open(uniprotDb, 'uniprot.duckdb')];

@@ -53,13 +53,15 @@ function wrapConnection(db) {
 /**
  * Opens a database with DuckDB-Wasm in Node: from a file read into memory (`path`), or over HTTP range reads (`url`).
  * `browserRuntime` selects the browser's XHR file access instead of Node's. `name` is the file name inside
- * DuckDB-Wasm; give each database a different one to open several at once.
+ * DuckDB-Wasm; give each database a different one to open several at once. `extensionRepository` is where DuckDB-Wasm
+ * downloads the json extension from (see index.browser.mjs).
  */
 export async function openWasm({
   path,
   url,
   browserRuntime: useBrowserRuntime = false,
   name = 'graph.duckdb',
+  extensionRepository,
 }) {
   const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
   const runtime = useBrowserRuntime ? loadBrowserRuntime() : duckdb.NODE_RUNTIME;
@@ -76,5 +78,8 @@ export async function openWasm({
     accessMode: duckdb.DuckDBAccessMode.READ_ONLY,
     ...(url ? HTTP_OPEN_OPTIONS : {}),
   });
-  return wrapConnection(db);
+  const executor = wrapConnection(db);
+  if (extensionRepository)
+    await executor.query(`SET custom_extension_repository='${extensionRepository.replaceAll("'", "''")}'`);
+  return executor;
 }

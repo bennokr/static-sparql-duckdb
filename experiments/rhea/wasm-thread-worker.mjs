@@ -9,7 +9,12 @@ let reported = 0;
 const requestsSinceLastReply = () =>
   transport.requests.slice(reported, (reported = transport.requests.length));
 
-const executor = await openWasm({ url: workerData.url, browserRuntime: true, name: workerData.name });
+const executor = await openWasm({
+  url: workerData.url,
+  browserRuntime: true,
+  name: workerData.name,
+  extensionRepository: workerData.extensionRepository,
+});
 parentPort.postMessage({ ready: true, requests: requestsSinceLastReply() });
 parentPort.on('message', async ({ id, sql, params }) => {
   try {

@@ -4,9 +4,9 @@ import { Worker } from 'node:worker_threads';
  * A static database read over HTTP range requests by DuckDB-Wasm in a worker thread. `log` collects the range
  * requests the worker made (url, range, status, bytes), including those of opening the file.
  */
-export async function openWasmThread(url, name) {
+export async function openWasmThread(url, name, extensionRepository) {
   const worker = new Worker(new URL('./wasm-thread-worker.mjs', import.meta.url), {
-    workerData: { url, name },
+    workerData: { url, name, extensionRepository },
   });
   const log = [];
   const pending = new Map();
