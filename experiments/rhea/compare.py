@@ -2,7 +2,7 @@
 """Compare run_queries.mjs output against an oxigraph oracle over the original N-Triples.
 usage: compare.py EXAMPLES_DIR RHEA.nt static_results.json out.json
 """
-import glob, json, os, re, sys, collections
+import glob, json, multiprocessing as mp, os, re, sys, collections
 from decimal import Decimal
 import pyoxigraph as ox
 
@@ -31,17 +31,38 @@ for f in glob.glob(os.path.join(ex, "*.ttl")):
     m = re.search(r'sh:select\s+"""(.*?)"""', open(f, encoding="utf8").read(), re.S)
     if m: queries[os.path.basename(f)[:-4]] = m.group(1)
 
+ORACLE_SECONDS = float(os.environ.get("ORACLE_TIMEOUT", "120"))
+
+def _run_oracle(query, conn):
+    try:
+        o = store.query(query)
+        vars_ = [v.value for v in o.variables]
+        conn.send(("ok", vars_, [[canon(row[v]) for v in vars_] for row in o]))
+    except Exception as e:
+        conn.send(("error", repr(e)[:200]))
+
+def oracle(query):
+    """The oracle's answer in a forked child, abandoned after ORACLE_SECONDS (oxigraph cannot be interrupted)."""
+    receiver, sender = mp.Pipe(False)
+    child = mp.get_context("fork").Process(target=_run_oracle, args=(query, sender))
+    child.start()
+    if receiver.poll(ORACLE_SECONDS):
+        outcome = receiver.recv()
+    else:
+        outcome = ("timeout",)
+    child.terminate()
+    child.join()
+    return outcome
+
 report = []
 for rec in json.load(open(res_file)):
     r = {k: rec.get(k) for k in ("query", "status", "ms", "sqlStatements", "fallbacks")}
     r["rows"] = len(rec["rows"]) if rec.get("rows") is not None else None
     if rec["status"] == "ok":
-        try:
-            o = store.query(queries[rec["query"]])
-            vars_ = [v.value for v in o.variables]
-            orows = [[canon(row[v]) for v in vars_] for row in o]
-        except Exception as e:
-            r["status"] = "oracle-error"; report.append(r); continue
+        outcome = oracle(queries[rec["query"]])
+        if outcome[0] != "ok":
+            r["status"] = "oracle-" + outcome[0]; report.append(r); continue
+        vars_, orows = outcome[1], outcome[2]
         if rec["rows"] == [] and not orows:
             r["verdict"] = "match-empty"
         else:

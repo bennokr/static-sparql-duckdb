@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 const [dir, database, out, only] = process.argv.slice(2);
 const timeout = Number(process.env.Q_TIMEOUT ?? 60) * 1000;
 const tmp = await mkdtemp(`${tmpdir()}/rq-`);
-const here = new URL('./run_one.mjs', import.meta.url).pathname;
+const here = new URL(process.env.RUNNER ?? './run_one.mjs', import.meta.url).pathname;
 const results = [];
 for (const f of (await readdir(dir)).filter(f => f.endsWith('.ttl')).sort()) {
   const m = (await readFile(`${dir}/${f}`, 'utf8')).match(/sh:(select|ask|construct)\s+"""([\s\S]*?)"""/);
