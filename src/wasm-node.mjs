@@ -44,6 +44,22 @@ function wrapConnection(db) {
         statement.close();
       }
     },
+    /** Rows as arrays, with the column names (also for an empty result), for callers that need a table. */
+    async queryTable(sql, params = []) {
+      const statement = params.length ? connection.prepare(sql) : undefined;
+      try {
+        const result = statement ? statement.query(...params) : connection.query(sql);
+        const columns = result.schema.fields.map(field => field.name);
+        const vectors = columns.map((_, i) => result.getChildAt(i));
+        const plain = value => (typeof value === 'bigint' ? Number(value) : value);
+        const rows = Array.from({ length: result.numRows }, (_, r) =>
+          vectors.map(vector => plain(vector.get(r))),
+        );
+        return { columns, rows };
+      } finally {
+        statement?.close();
+      }
+    },
     close() {
       connection.close();
       db.reset();

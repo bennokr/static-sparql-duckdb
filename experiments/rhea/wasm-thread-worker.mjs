@@ -16,10 +16,12 @@ const executor = await openWasm({
   extensionRepository: workerData.extensionRepository,
 });
 parentPort.postMessage({ ready: true, requests: requestsSinceLastReply() });
-parentPort.on('message', async ({ id, sql, params }) => {
+parentPort.on('message', async ({ id, sql, params, table }) => {
   try {
-    const rows = await executor.query(sql, params);
-    parentPort.postMessage({ id, rows, requests: requestsSinceLastReply() });
+    const result = table
+      ? await executor.queryTable(sql, params)
+      : { rows: await executor.query(sql, params) };
+    parentPort.postMessage({ id, ...result, requests: requestsSinceLastReply() });
   } catch (error) {
     parentPort.postMessage({ id, error: String(error.message), requests: requestsSinceLastReply() });
   }

@@ -18,18 +18,21 @@ export async function openWasmThread(url, name, extensionRepository) {
       if (message.ready) return resolve();
       const { resolve: done, reject: fail } = pending.get(message.id);
       pending.delete(message.id);
-      return message.error ? fail(new Error(message.error)) : done(message.rows);
+      return message.error ? fail(new Error(message.error)) : done(message);
     });
   });
   await ready;
   return {
     log,
-    query: (sql, params = []) =>
-      new Promise((resolve, reject) => {
+    /** Rows as objects, or with `table` true {columns, rows} with rows as arrays. */
+    query: async (sql, params = [], table = false) => {
+      const message = await new Promise((resolve, reject) => {
         const id = nextId++;
         pending.set(id, { resolve, reject });
-        worker.postMessage({ id, sql, params });
-      }),
+        worker.postMessage({ id, sql, params, table });
+      });
+      return table ? { columns: message.columns, rows: message.rows } : message.rows;
+    },
     close: () => worker.terminate(),
   };
 }

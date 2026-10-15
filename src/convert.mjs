@@ -33,9 +33,10 @@ export function expandConfig(config) {
 // Layout 'hash' (default): lookup by md5 hash, not UNIQUE(term) (a string ART index costs ~3x the table). Rows are
 // ordered by h, so equality on h prunes via zonemaps; PRIMARY KEY(id) serves id -> term.
 // Layout 'lexical': ids follow term order, so the terms of a result sit in neighbouring blocks and id ranges prune via
-// zonemaps without an index. Constants go through term_hash(h, id); a second triple copy is ordered by subject.
-const schema = layout => `
-  CREATE TABLE terms(id UINTEGER ${layout === 'lexical' ? 'NOT NULL' : 'PRIMARY KEY'}, term VARCHAR NOT NULL,
+// zonemaps without an index (config.termIndex keeps PRIMARY KEY(id) for scattered lookups). Constants go through
+// term_hash(h, id); a second triple copy is ordered by subject.
+const schema = (layout, termIndex) => `
+  CREATE TABLE terms(id UINTEGER ${layout === 'lexical' && !termIndex ? 'NOT NULL' : 'PRIMARY KEY'}, term VARCHAR NOT NULL,
     ${layout === 'lexical' ? '' : 'h UBIGINT NOT NULL,'} language VARCHAR, datatype VARCHAR);
   CREATE TEMP TABLE terms_raw(id UINTEGER, term VARCHAR);
   CREATE TABLE triples(s UINTEGER NOT NULL, p UINTEGER NOT NULL, o UINTEGER NOT NULL);
@@ -216,16 +217,21 @@ export async function convert({ input, output, config }) {
   const format = input.endsWith('.ttl') ? 'Turtle' : 'N-Triples';
   const { quads, inputSha256 } = await readQuads(input, format);
   await prepareOutput(output);
-  const db = await openNative(output, false, {
-    default_block_size: String(config.blockSize ?? 65536),
-    storage_compatibility_version: config.storageVersion ?? 'latest',
-  });
+  // Block size and row-group size are options of ATTACH (they cannot be set on an opened file); the connection works in
+  // an in-memory instance, so the temporary tables stay out of the output.
+  const db = await openNative();
+  const storage = [
+    `BLOCK_SIZE ${config.blockSize ?? 65536}`,
+    ...(config.rowGroupSize ? [`ROW_GROUP_SIZE ${config.rowGroupSize}`] : []),
+    `STORAGE_VERSION '${config.storageVersion ?? 'latest'}'`,
+  ];
+  await db.exec(`ATTACH '${output.replaceAll("'", "''")}' AS static (${storage.join(', ')}); USE static;`);
   try {
     await db.exec('INSTALL fts; LOAD fts; BEGIN;');
     const layout = config.layout ?? 'hash';
-    await db.exec(schema(layout));
+    await db.exec(schema(layout, config.termIndex));
     const manifest = await writeDatabase(db, { quads, expanded: expandConfig(config), inputSha256, layout });
-    await db.exec('COMMIT; CHECKPOINT;');
+    await db.exec('COMMIT; CHECKPOINT static;');
     db.close();
     return {
       ...manifest,
