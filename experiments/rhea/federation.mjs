@@ -6,7 +6,7 @@
 // ORACLE.json comes from pyvkg/experiments/rhea/federation/oracle.py (one RDF store holding both datasets).
 // With --http both files are served over HTTP with Range support and opened with DuckDB-Wasm, so the cost of a query
 // is reported in requests and bytes per file (the Node test transport stands in for a browser).
-import { fork } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -17,7 +17,9 @@ import { installXhrTestTransport } from '../../test/xhr-test-transport.mjs';
 
 const [examples, rheaDb, uniprotDb, oracleFile, outFile, ...flags] = process.argv.slice(2);
 const http = flags.includes('--http');
-const only = flags.includes('--only') ? new Set(flags[flags.indexOf('--only') + 1].split(',')) : undefined;
+const only = flags.includes('--only')
+  ? new Set(flags[flags.lastIndexOf('--only') + 1].split(','))
+  : undefined;
 const UNIPROT = 'https://sparql.uniprot.org/sparql';
 
 const canon = t =>
@@ -87,6 +89,45 @@ async function openHttpEngines() {
 }
 
 const oracle = JSON.parse(await readFile(oracleFile, 'utf8'));
+
+// Each query runs in a fresh process: a query that hit its deadline can leave Comunica joins running in JavaScript
+// that no guard can cancel, and they would slow every later query in the same process.
+if (!flags.includes('--child')) {
+  const deadline = Number(process.env.Q_TIMEOUT ?? 120) * 1000;
+  const numbers = Object.keys(oracle)
+    .map(name => name.split('_')[0])
+    .filter(n => !only || only.has(n));
+  const merged = [];
+  let boot;
+  for (const n of numbers) {
+    const part = `${outFile}.${n}.part`;
+    const run = spawnSync(
+      'node',
+      [
+        new URL(import.meta.url).pathname,
+        examples,
+        rheaDb,
+        uniprotDb,
+        oracleFile,
+        part,
+        ...flags,
+        '--child',
+        '--only',
+        n,
+      ],
+      { stdio: ['ignore', 'inherit', 'inherit'], timeout: deadline + 60000 },
+    );
+    try {
+      const record = JSON.parse(await readFile(part, 'utf8'));
+      boot ??= record.boot;
+      merged.push(...record.results);
+    } catch {
+      merged.push({ query: n, status: 'crashed', info: `child exit ${run.status ?? run.signal}` });
+    }
+  }
+  await writeFile(outFile, JSON.stringify({ http, boot, results: merged }, null, 1));
+  process.exit(0);
+}
 const engines = await openEngines();
 engines.rhea.attachService(UNIPROT, engines.uniprot);
 const baseline = engines.requests();

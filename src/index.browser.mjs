@@ -1,6 +1,7 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { StaticRdfEngine as Core } from './engine.mjs';
 import { createCachedWorker } from './wasm-worker.mjs';
+import { interruptible } from './interruptible.mjs';
 
 export class StaticRdfEngine extends Core {
   /**
@@ -26,8 +27,8 @@ export class StaticRdfEngine extends Core {
       filesystem: { allowFullHTTPReads: false, forceFullHTTPReads: false, reliableHeadRequests: true },
     });
     const connection = await db.connect();
-    const executor = {
-      async query(sql, params = []) {
+    const { query, interrupt } = interruptible(
+      async (sql, params) => {
         if (!params.length) return (await connection.query(sql)).toArray().map(r => r.toJSON());
         const statement = await connection.prepare(sql);
         try {
@@ -36,9 +37,11 @@ export class StaticRdfEngine extends Core {
           await statement.close();
         }
       },
-      interrupt() {
-        connection.cancelSent();
-      },
+      () => connection.cancelSent(),
+    );
+    const executor = {
+      query,
+      interrupt,
       async close() {
         await connection.close();
         await db.terminate();
