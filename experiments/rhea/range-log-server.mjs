@@ -38,16 +38,23 @@ function serveFile(req, res) {
   return send(res, partial ? 206 : 200, headers, req.method === 'HEAD' ? undefined : body);
 }
 
+/** Bytes covered by the requested ranges, each counted once: what a block cache that never evicts would fetch. */
+function unionLength(list) {
+  let covered = 0;
+  let end = -1;
+  for (const { start, bytes } of [...list].sort((a, b) => a.start - b.start)) {
+    covered += Math.max(0, start + bytes - Math.max(start, end));
+    end = Math.max(end, start + bytes);
+  }
+  return covered;
+}
+
 const routes = {
   '/f': serveFile,
   '/__stats': (_, res) => {
     const bytes = entries.reduce((n, e) => n + e.bytes, 0);
-    send(
-      res,
-      200,
-      { 'Content-Type': 'application/json' },
-      JSON.stringify({ requests: entries.length, bytes, entries }),
-    );
+    const stats = { requests: entries.length, bytes, uniqueBytes: unionLength(entries), entries };
+    send(res, 200, { 'Content-Type': 'application/json' }, JSON.stringify(stats));
   },
   '/__reset': (_, res) => {
     entries.length = 0;

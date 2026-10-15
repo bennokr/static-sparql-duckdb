@@ -68,6 +68,7 @@ Object.assign(rec, {
   bootBytes: boot.bytes,
   requests: after.requests - boot.requests,
   bytes: after.bytes - boot.bytes,
+  uniqueBytes: after.uniqueBytes - boot.uniqueBytes, // approximate: a range already read while opening counts again
 });
 await writeFile(outFile, JSON.stringify(rec));
 servers.forEach(server => server.kill()); // they share stderr with the driver, which waits for it to close
