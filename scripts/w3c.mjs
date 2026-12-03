@@ -76,7 +76,7 @@ async function run(test) {
   if (!/\.(srx|srj)$/.test(test.result)) return skip('result is not SELECT/ASK');
   let quads = [];
   if (test.data) {
-    try { quads = await parse(new URL(test.data), test.data.endsWith('.nt') ? 'N-Triples' : 'text/turtle'); } catch (e) { return skip('data does not parse as RDF 1.1'); }
+    try { quads = await parse(new URL(test.data), test.data.endsWith('.nt') ? 'N-Triples' : 'text/turtle'); } catch { return skip('data does not parse as RDF 1.1'); }
     if (quads.some(t => t.graph.termType !== 'DefaultGraph')) return skip('named graphs');
     if (quads.some(t => [t.subject, t.object].some(x => x.termType === 'BlankNode'))) return skip('blank nodes in the data');
     if (quads.some(t => t.object.termType === 'Literal' && t.object.language)) return skip('language tags in the data');

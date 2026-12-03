@@ -41,6 +41,9 @@ await build({
   outfile: `${OUT}/main.js`,
 });
 await copyFile('demo/index.html', `${OUT}/index.html`);
+// The data and the query text are derived from the GPL-3.0-or-later BSBM tools (THIRD_PARTY.md): ship the licence with them.
+await copyFile('LICENSES/GPL-3.0-or-later.txt', `${OUT}/LICENSE-BSBM.txt`);
+await writeFile(`${OUT}/NOTICE.txt`, 'The data and the queries of this demo come from the BSBM tools v0.2 (c) 2008 Andreas Schultz, GPL-3.0-or-later (LICENSE-BSBM.txt), and are distributed under that licence.\nThe engine code is MIT-licensed: https://github.com/bennokr/static-sparql-duckdb\n');
 await copyFile('build/bsbm-100.duckdb', `${OUT}/graph.duckdb`);
 for (const file of WASM_FILES) await copyFile(`${WASM}/${file}`, `${OUT}/dist/${file}`);
 const WORKLOAD_TITLES = {

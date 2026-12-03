@@ -71,11 +71,11 @@ Code style is enforced by `npm run lint` (ESLint with limits on complexity, func
 
 ## License
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). Third-party material: [THIRD_PARTY.md](THIRD_PARTY.md).
+MIT, see [LICENSE](LICENSE). The one exception is the BSBM demo: its data and queries come from the BSBM tools (GPL-3.0-or-later), so `build/demo/` carries that licence's text and a notice (see [THIRD_PARTY.md](THIRD_PARTY.md)); the code in it stays MIT.
 
 ## Claim tables as RDF 1.2
 
-`src/claims-layout.mjs` projects the claim tables of a [Pocket Knowledge](https://github.com/) release (`claim`, `annotation`, `term`) into the
+`src/claims-layout.mjs` projects the claim tables of a [Pocket Knowledge](https://github.com/bennokr/pocket-knowledge) release (`claim`, `annotation`, `term`) into the
 layout above and compiles SPARQL 1.2 over it: the base graph is every positive asserted or derived claim, every claim is a reifier
 (`urn:uuid:KEY`) that `rdf:reifies` its triple (or `ed:negates` it, when it is a denial), and annotations are triples about the reifier.
 A pattern `?r rdf:reifies <<( ?s ?p ?o )>>` joins `triple_terms`; nothing is stored for a quoted triple. `FILTER [NOT] EXISTS` and `MINUS` compile

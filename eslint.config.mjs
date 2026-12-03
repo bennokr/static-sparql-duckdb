@@ -13,7 +13,7 @@ const limits = {
 };
 
 export default [
-  { ignores: ['build/', 'fixtures/', 'results/', 'node_modules/', 'demo/dist/'] },
+  { ignores: ['build/', 'fixtures/', 'results/', 'node_modules/', 'demo/dist/', 'test/w3c/rdf-tests/'] },
   js.configs.recommended,
   {
     languageOptions: {
@@ -36,5 +36,10 @@ export default [
     // Test bodies are long but linear.
     files: ['test/**', 'scripts/**'],
     rules: { 'max-lines-per-function': 'off', 'max-statements': 'off', 'max-lines': 'off' },
+  },
+  {
+    // The SPARQL translators branch on every algebra node and every SQL type; splitting them further would scatter one switch over many helpers.
+    files: ['src/claims-*.mjs', 'src/compiler/**', 'scripts/w3c.mjs'],
+    rules: { complexity: 'off', 'max-params': 'off', 'max-lines-per-function': 'off', 'max-statements': 'off' },
   },
 ];

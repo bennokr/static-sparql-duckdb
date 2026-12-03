@@ -2,7 +2,7 @@
   "name": "duckdb-comunica",
   "version": "0.1.0",
   "description": "Client-side SPARQL and text search over one static DuckDB file, with Comunica planning and DuckDB executing.",
-  "license": "GPL-3.0-or-later",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "main": "./src/index.node.mjs",

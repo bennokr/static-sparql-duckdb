@@ -172,7 +172,8 @@ export function claimsViewsResolve(tables) {
   return async function resolveIds(executor, ids) {
     const found = new Map(), list = [...ids].map(BigInt);
     const lookup = async (sql, wanted) => (wanted.length ? executor.query(sql(wanted.join(',')), []) : []);
-    let parts = [], dictionary = list.filter(i => i >= TERM_RANGE && i < REIFIER_RANGE);
+    const parts = [];
+    let dictionary = list.filter(i => i >= TERM_RANGE && i < REIFIER_RANGE);
     for (const i of list.filter(i => i < TERM_RANGE)) found.set(String(i), entity(i));
     const reifiers = list.filter(i => i >= REIFIER_RANGE && i < TRIPLE_TERM_RANGE), triples = list.filter(i => i >= TRIPLE_TERM_RANGE && i < TEXT_RANGE), texts = list.filter(i => i >= TEXT_RANGE);
     for (const r of await lookup(w => `SELECT DISTINCT ${hashId('x.language, x.text', TEXT_RANGE)} AS id, x.text, x.language FROM ${tables.text} x WHERE ${hashId('x.language, x.text', TEXT_RANGE)} IN (${w})`, texts))
@@ -182,7 +183,6 @@ export function claimsViewsResolve(tables) {
     const tripleRows = await lookup(w => `SELECT DISTINCT ${hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE)} AS id, c.s, c.p, c.o FROM ${tables.claim} c WHERE ${hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE)} IN (${w})`, triples);
     for (const r of tripleRows) parts.push(r.s, r.p, r.o);
     dictionary = [...new Set([...dictionary, ...parts.map(BigInt).filter(i => i >= TERM_RANGE)])];
-    const reifies = [REIFIES_ID, NEGATES_ID].map(BigInt);
     for (const r of await lookup(w => `SELECT id::VARCHAR AS id, term FROM terms WHERE id IN (${w})`, dictionary)) found.set(r.id, r.term);
     found.set(String(REIFIES_ID), JSON.stringify(['N', REIFIES])); found.set(String(NEGATES_ID), JSON.stringify(['N', NEGATES]));
     const part = id => (BigInt(id) < TERM_RANGE ? entity(BigInt(id)) : found.get(String(id)));

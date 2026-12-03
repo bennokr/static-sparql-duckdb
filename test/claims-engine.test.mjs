@@ -23,7 +23,6 @@ test('compiled SPARQL gives the rows the match-based source gives, in few statem
   const db = await claimDatabase(), compiled = await claimsEngine(db), reference = new ClaimsSource(db), engine = new QueryEngine();
   for (const query of queries) {
     const want = await rows(await engine.queryBindings(PREFIXES + query, { sources: [reference] }));
-    const calls = compiled.source.calls.length;
     const got = await rows(await compiled.queryBindings(PREFIXES + query));
     assert.deepEqual(got, want, query);
     assert.ok(want.length > 0, query);

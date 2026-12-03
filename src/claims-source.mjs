@@ -11,7 +11,7 @@ import { factory } from './terms.mjs';
 export const RDF_REIFIES = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies';
 export const ED_NEGATES = 'urn:pc:ed:negates';
 const ENTITY = /^http:\/\/www\.wikidata\.org\/entity\/Q(\d+)$/, LOCAL = /^urn:pc:local:(\d+)$/, UUID = 'urn:uuid:';
-const LOCAL_BASE = 2 ** 30, TERM_BASE = 2 ** 31;
+const LOCAL_BASE = 2 ** 30;
 const wild = t => !t || t.termType === 'Variable';
 const none = Symbol('no match');
 

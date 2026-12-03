@@ -1,8 +1,6 @@
 // Run SPARQL 1.2 queries over a Pocket Knowledge release (its tree of Parquet tables) through Comunica and compare each count with
 // SQL over the same tables:  node scripts/claims-check.mjs ../dist/kb
-import { QueryEngine } from '@comunica/query-sparql';
 import { openNative } from '../src/native.mjs';
-import { ClaimsSource } from '../src/claims-source.mjs';
 import { claimsEngine, claimsViewsEngine } from '../src/claims-layout.mjs';
 
 const tree = process.argv[2];
@@ -16,7 +14,7 @@ const termId = async lex => (await db.query('SELECT id FROM term WHERE lex = ?',
 const [MEMBER, BIRTH, COMPLETE, PROBABILITY] = await Promise.all(['http://schema.org/memberOf', 'http://schema.org/birthPlace', 'urn:pc:ed:completeFor', 'urn:pc:ed:tripleProbability'].map(termId));
 const top = (await db.query('SELECT o FROM claim WHERE p = ? AND polarity = 1 GROUP BY o ORDER BY count(*) DESC LIMIT 1', [BIRTH]))[0].o;
 const HOLDS = "polarity = 1 AND kind IN ('asserted', 'derived')";
-const engine = new QueryEngine(), source = await new ClaimsSource(db).prepare();  // the match-based source: a reference
+  // the match-based source: a reference
 const projected = performance.now(), compiled = process.env.LAYOUT === 'views' ? await claimsViewsEngine(db) : await claimsEngine(db, { claim: 'claim_i', annotation: 'annotation_i', term: 'term_i' });  // LAYOUT=views: nothing copied
 console.log(`projected the claim tables into triples and a dictionary in ${Math.round(performance.now() - projected)} ms`);
 const PREFIX = 'PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> PREFIX ed: <urn:pc:ed:> PREFIX schema: <http://schema.org/> PREFIX wd: <http://www.wikidata.org/entity/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> ';

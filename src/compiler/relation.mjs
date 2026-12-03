@@ -6,7 +6,6 @@ import { join, raw, sql } from './sql.mjs';
 import { compileExpression } from './expressions.mjs';
 import { expressionKind } from './context.mjs';
 import { nativeValue } from './native-values.mjs';
-import { XSD } from '../terms.mjs';
 
 /**
  * A relation is what the outer SELECT reads from:
