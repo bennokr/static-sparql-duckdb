@@ -22,6 +22,9 @@ const FULL_SHAPE = [
     'orderby',
     'distinct',
     'union',
+    'minus',
+    'group',
+    'extend',
     'service',
   ],
   'expression',
@@ -137,10 +140,16 @@ export class DuckDBQuerySource {
     this.engine ??= new QueryEngine();
     // Comunica tags the root with the source it was assigned to; drop that so the nested engine assigns afresh.
     const { metadata: _assigned, ...unassigned } = operation;
-    const nested = this.engine.queryBindings(unassigned, sourceContext(this.basic));
-    const stream = new TransformIterator(() => nested, { autoStart: false });
+    // Comunica 5 gives the metadata of a result through `query()`, not as a property of the stream `queryBindings()` returns.
+    const nested = this.engine.query(unassigned, sourceContext(this.basic));
+    const stream = new TransformIterator(async () => (await nested).execute(), { autoStart: false });
     nested.then(
-      inner => inner.getProperty('metadata', metadata => stream.setProperty('metadata', metadata)),
+      async result => {
+        const metadata = await result.metadata();
+        // a result lists its variables as terms; a source's stream lists them as {variable, canBeUndef}
+        const variables = metadata.variables.map(v => (v.variable ? v : { variable: v, canBeUndef: Boolean(metadata.canContainUndefs) }));
+        stream.setProperty('metadata', { ...metadata, variables });
+      },
       error => stream.destroy(error),
     );
     return stream;

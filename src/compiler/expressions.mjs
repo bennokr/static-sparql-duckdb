@@ -1,3 +1,5 @@
+import { flatBlock } from './block.mjs';
+import { Select } from './select.mjs';
 import { XSD } from '../terms.mjs';
 import { unsupported } from './errors.mjs';
 import { expressionKind, isVariable } from './context.mjs';
@@ -22,10 +24,29 @@ function castTarget(e) {
 export function compileExpression(ctx, bindings, e, cast = false) {
   const kind = expressionKind(e);
   if (kind === 'term') return termExpression(ctx, bindings, e.term, cast);
+  if (kind === 'existence') return existenceExpression(ctx, bindings, e);
   const target = castTarget(e);
   if (target) return castExpression(ctx, bindings, e, target);
   if (kind !== 'operator') unsupported('Unsupported SPARQL expression');
   return operatorExpression(ctx, bindings, e);
+}
+
+/**
+ * FILTER [NOT] EXISTS { ... }: a correlated subquery over the group's own patterns, joined to the outer query on the variables
+ * both bind. (An outer variable that may be unbound would make the group's variable free, which an equality cannot say.)
+ */
+function existenceExpression(ctx, bindings, e) {
+  const inner = flatBlock(ctx, e.input, `e${++ctx.existences}_`), correlations = [];
+  for (const [name, ref] of inner.bindings) {
+    const outer = bindings.get(name);
+    if (!outer) continue;
+    if (outer.nullable) unsupported('EXISTS over a variable that may be unbound');
+    correlations.push(sql`${ref.id}=${outer.id}`);
+  }
+  const select = new Select();
+  select.from = inner.from;
+  select.where = [...inner.conditions, ...correlations];
+  return { sql: sql`${raw(e.not ? 'NOT EXISTS' : 'EXISTS')} (${select.toSql()})`, type: 'boolean' };
 }
 
 function termExpression(ctx, bindings, term, cast) {

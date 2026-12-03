@@ -4,3 +4,4 @@ node_modules/
 build/
 fixtures/
 results/
+test/w3c/rdf-tests/

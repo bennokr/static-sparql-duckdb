@@ -8,11 +8,11 @@ export class StaticRdfEngine extends Core {
    *   database: path to a graph.duckdb file. backend: 'native' (default) or 'wasm' (DuckDB-Wasm, in memory).
    *   collation: DuckDB collation (e.g. 'en') for string ORDER BY; default binary codepoint order.
    */
-  static async create({ database, backend = 'native', collation }) {
+  static async create({ database, backend = 'native', collation, engineOptions }) {
     if (/^https?:\/\//.test(database))
       throw new Error('Remote databases need a browser (src/index.browser.mjs)');
     const executor =
       backend === 'wasm' ? await openWasm({ path: database }) : await openNative(database, true);
-    return this.fromExecutor(executor, { collation });
+    return this.fromExecutor(executor, { collation, ...engineOptions });
   }
 }

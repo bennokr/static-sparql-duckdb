@@ -72,3 +72,27 @@ Code style is enforced by `npm run lint` (ESLint with limits on complexity, func
 ## License
 
 GPL-3.0-or-later, see [LICENSE](LICENSE). Third-party material: [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Claim tables as RDF 1.2
+
+`src/claims-layout.mjs` projects the claim tables of a [Pocket Knowledge](https://github.com/) release (`claim`, `annotation`, `term`) into the
+layout above and compiles SPARQL 1.2 over it: the base graph is every positive asserted or derived claim, every claim is a reifier
+(`urn:uuid:KEY`) that `rdf:reifies` its triple (or `ed:negates` it, when it is a denial), and annotations are triples about the reifier.
+A pattern `?r rdf:reifies <<( ?s ?p ?o )>>` joins `triple_terms`; nothing is stored for a quoted triple. `FILTER [NOT] EXISTS` and `MINUS` compile
+to correlated subqueries, `GROUP BY` with `COUNT` (also `DISTINCT`, `*`, `HAVING`, `ORDER BY` the count) to one grouped statement, and
+`BIND(a + b AS ?c)` (`+ - *`, with the numeric promotion of SPARQL) to a computed term. `SUM`, `AVG`, `MIN` and `MAX` need typed numeric
+columns, so Comunica still runs them over compiled patterns.
+
+`scripts/claims-project.mjs KB_TREE OUT.duckdb` writes the projection as a DuckDB file once per release (90 MB for 520,000 claims, 7 s); opening it
+takes 0.9 s natively and 2.5 s in DuckDB-Wasm (`StaticRdfEngine.create({ database, backend, engineOptions: { termId: claimsTermId } })`;
+in a browser, the file is read by range requests like any graph.duckdb).
+
+```js
+import { claimsEngine } from 'duckdb-comunica/src/claims-layout.mjs';
+const engine = await claimsEngine(executor);           // executor: a connection with the three tables or views
+await (await engine.queryBindings(`SELECT ?s WHERE { ?r <urn:pc:ed:negates> <<( ?s <http://schema.org/memberOf> ?o )>> }`)).toArray();
+```
+
+`src/claims-source.mjs` is the same graph as a plain RDF/JS source (one SQL query per triple pattern): a reference, not a fast path.
+`scripts/claims-check.mjs KB_TREE` compares queries with SQL on a release; `scripts/w3c.mjs` runs the W3C SPARQL tests whose data the
+claim tables can hold (default graph, no blank nodes, no language tags), after `scripts/fetch-w3c.sh`.

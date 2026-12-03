@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { QueryEngine } from '@comunica/query-sparql';
+import { claimDatabase, PREFIXES } from './claims-fixture.mjs';
+import { ClaimsSource } from '../src/claims-source.mjs';
+
+const bindings = async stream => (await stream.toArray()).map(b => Object.fromEntries([...b].map(([k, v]) => [k.value, v.value])));
+const engine = new QueryEngine();  // one for the file: each holds Comunica's actors and timers
+async function fixture() {
+  const db = await claimDatabase(), source = new ClaimsSource(db);
+  return { db, rows: async sparql => bindings(await engine.queryBindings(PREFIXES + sparql, { sources: [source] })) };
+}
+
+test('the base graph holds the positive asserted or derived claims once, and no mined claim', async () => {
+  const { db, rows } = await fixture();
+  assert.deepEqual(await rows('SELECT ?s ?o WHERE { ?s schema:memberOf ?o }'), [{ s: 'http://www.wikidata.org/entity/Q1', o: 'http://www.wikidata.org/entity/Q10' }]);
+  assert.deepEqual(await rows('SELECT ?o WHERE { wd:Q1 ed:completeFor ?o }'), []);
+  db.close();
+});
+
+test('a negation is a reifier that negates its triple, with an annotation, and it is not in the base graph', async () => {
+  const { db, rows } = await fixture();
+  assert.deepEqual(await rows('SELECT ?s ?o ?p WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }'),
+    [{ s: 'http://www.wikidata.org/entity/Q2', o: 'http://www.wikidata.org/entity/Q10', p: '0.2' }]);
+  assert.deepEqual(await rows('SELECT ?s WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> . FILTER NOT EXISTS { ?s schema:memberOf ?o } }'),
+    [{ s: 'http://www.wikidata.org/entity/Q2' }]);
+  db.close();
+});
+
+test('rdf:reifies finds what holds and ed:negates what is denied: they are disjoint', async () => {
+  const { db, rows } = await fixture();
+  assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> }')).length, 2);  // both voices of claim 1, not the denial
+  assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies|ed:negates <<( ?s schema:memberOf ?o )>> }')).length, 3);
+  assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies <<( ?s ?p ?o )>> . ?r ed:negates <<( ?s ?p ?o )>> }')).length, 0);
+  db.close();
+});
+
+test('a mined completeness claim is read through its reifier', async () => {
+  const { db, rows } = await fixture();
+  assert.deepEqual(await rows('SELECT ?s WHERE { ?r rdf:reifies <<( ?s ed:completeFor schema:birthPlace )>> }'), [{ s: 'http://www.wikidata.org/entity/Q1' }]);
+  db.close();
+});

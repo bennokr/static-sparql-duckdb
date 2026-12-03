@@ -4,6 +4,7 @@ import { flatBlock } from './block.mjs';
 import { FromItem, Select } from './select.mjs';
 import { join, raw, sql } from './sql.mjs';
 import { compileExpression } from './expressions.mjs';
+import { expressionKind } from './context.mjs';
 
 /**
  * A relation is what the outer SELECT reads from:
@@ -39,7 +40,7 @@ function branchNatives(ctx, blocks, name, cast) {
 function unionRef({ ctx, blocks, extras }, name, i) {
   const present = blocks.map(b => b.bindings.get(name));
   const everywhere = present.every(Boolean);
-  if (present.some(r => r?.kind === 'score')) unsupported('Text-search scores inside UNION branches');
+  if (present.some(r => ['score', 'encoded', 'count'].includes(r?.kind))) unsupported('Computed values inside UNION branches');
   const nativeProvider = cast => {
     if (!everywhere) unsupported('Typed filter/order on a variable missing from a UNION branch');
     const natives = branchNatives(ctx, blocks, name, cast);
@@ -90,6 +91,53 @@ function unionRelation(ctx, body) {
   };
 }
 
+const isAlias = e => e.type === 'extend' && expressionKind(e.expression) === 'term' && e.expression.term.termType === 'Variable';
+const underAliases = body => { let g = body; while (isAlias(g) || g.type === 'filter') g = g.input; return g; };  // aliases and HAVING
+
+/**
+ * GROUP BY with COUNT, COUNT(DISTINCT ?x) and COUNT(*): one derived table of group ids and counts, as the algebra builds it (the
+ * aggregate is bound to a generated variable that an `extend` renames). SUM, AVG, MIN and MAX need typed values and stay with Comunica.
+ */
+function groupRelation(ctx, body) {
+  const group = underAliases(body), block = flatBlock(ctx, group.input), bindings = new Map(), columns = [];
+  group.variables.forEach((v, i) => {
+    const ref = block.bindings.get(v.value);
+    if (!ref || ref.kind !== 'term' || ref.nullable) unsupported('GROUP BY a computed or unbound variable');
+    columns.push(sql`${ref.id} AS ${raw(`"g${i}"`)}`);
+    bindings.set(v.value, { id: raw(`u."g${i}"`), kind: 'term', plain: false });
+  });
+  group.aggregates.forEach((a, i) => {
+    if (a.aggregator !== 'count') unsupported(`Aggregate ${a.aggregator}`);
+    const wildcard = expressionKind(a.expression) === 'wildcard', ref = wildcard ? undefined : block.bindings.get(a.expression.term?.value);
+    if (!wildcard && ref?.kind !== 'term') unsupported('COUNT of a computed or unbound variable');
+    // COUNT(DISTINCT *) counts the distinct solutions: rows of every variable the group binds
+    const target = !wildcard ? ref.id : a.distinct ? sql`(${join([...block.bindings.values()].map(r => r.id), ',')})` : raw('*');
+    columns.push(sql`COUNT(${raw(a.distinct ? 'DISTINCT ' : '')}${target}) AS ${raw(`"a${i}"`)}`);
+    bindings.set(a.variable.value, { id: raw(`u."a${i}"`), kind: 'count', nullable: false });
+  });
+  const aliases = [], having = [];
+  for (let e = body; e.type !== 'group'; e = e.input) (isAlias(e) ? aliases.unshift(e) : having.push(e.expression));  // inside out: an alias may rename an alias
+  for (const e of aliases) bindings.set(e.variable.value, bindings.get(e.expression.term.value));
+  const conditions = having.map(expression => {
+    const value = compileExpression(ctx, bindings, expression);
+    if (value.type !== 'boolean') unsupported('Unsupported HAVING expression');
+    return value.sql;
+  });
+  const select = new Select();
+  select.columns = columns;
+  select.from = block.from;
+  select.where = block.conditions;
+  const positions = group.variables.map((_, i) => i + 1).join(',');
+  const derived = group.variables.length ? sql`${select.toSql()} GROUP BY ${raw(positions)}` : select.toSql();
+  return {
+    bindings,
+    conditions,
+    nullable: name => bindings.get(name)?.nullable ?? false,
+    fromItems: () => [new FromItem(sql`(${derived})`, 'u')],
+  };
+}
+
 export function buildRelation(ctx, body) {
+  if (underAliases(body).type === 'group') return groupRelation(ctx, body);
   return body.type === 'union' ? unionRelation(ctx, body) : singleRelation(ctx, body);
 }

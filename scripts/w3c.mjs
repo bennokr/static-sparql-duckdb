@@ -1,0 +1,126 @@
+// Runs the W3C SPARQL evaluation tests (query + data + expected SELECT/ASK results) through the claims engine, with the test's
+// data loaded as claims. Only what the claim tables can say is run: default graph, no blank nodes, no language tags, no triple
+// terms (the claim tables name a reifier by its claim and have no triple term as an ordinary object); the rest is a counted skip.
+//   node scripts/w3c.mjs [manifest ...]       default: sparql11 query manifest and the sparql12 manifest
+// Needs test/w3c/rdf-tests (git clone --depth 1 --filter=blob:none --sparse https://github.com/w3c/rdf-tests; sparse-checkout sparql).
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { Parser, Store } from 'n3';
+import { QueryEngine } from '@comunica/query-sparql';
+import { KeysInitQuery } from '@comunica/context-entries';
+import { openNative } from '../src/native.mjs';
+import { claimsEngine } from '../src/claims-layout.mjs';
+
+const root = new URL('../test/w3c/rdf-tests/sparql/', import.meta.url);
+const MF = 'http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#', QT = 'http://www.w3.org/2001/sw/DataAccess/tests/test-query#';
+const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#', XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
+const TIMEOUT = Number(process.env.W3C_TIMEOUT_MS ?? 10000);
+
+const parse = async (url, format) => new Parser({ baseIRI: url.href, format }).parse(await readFile(url, 'utf8'));
+const list = (store, head) => { const out = []; for (let n = head; n && n.value !== RDF + 'nil'; n = store.getObjects(n, RDF + 'rest')[0]) out.push(store.getObjects(n, RDF + 'first')[0]); return out; };
+const object = (store, s, p) => store.getObjects(s, p)[0];
+
+// Every evaluation test of a manifest and the manifests it includes.
+async function* tests(url, seen = new Set()) {
+  if (seen.has(url.href)) return; seen.add(url.href);
+  const store = new Store(await parse(url, 'text/turtle')), manifest = store.getSubjects(RDF + 'type', MF + 'Manifest')[0];
+  for (const inc of list(store, object(store, manifest, MF + 'include'))) yield* tests(new URL(inc.value), seen);
+  for (const entry of list(store, object(store, manifest, MF + 'entries'))) {
+    if (object(store, entry, RDF + 'type')?.value !== MF + 'QueryEvaluationTest') continue;
+    const action = object(store, entry, MF + 'action'), result = object(store, entry, MF + 'result');
+    yield { id: entry.value, dir: url.pathname.split('/').slice(-2, -1)[0], name: object(store, entry, MF + 'name')?.value,
+      query: object(store, action, QT + 'query')?.value, data: object(store, action, QT + 'data')?.value,
+      graphData: store.getObjects(action, QT + 'graphData').length > 0, result: result?.value };
+  }
+}
+
+// Expected results: SPARQL JSON or XML, as canonical strings, or null when a blank node or language tag makes them incomparable.
+const decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+const canon = (type, value, datatype, lang) => type === 'uri' ? 'U:' + value : type === 'bnode' || lang ? null : `L:${value}|${datatype ?? XSD_STRING}`;
+async function expected(url) {
+  const text = await readFile(url, 'utf8');
+  if (url.pathname.endsWith('.srj')) {
+    const j = JSON.parse(text);
+    if ('boolean' in j) return { boolean: j.boolean };
+    return { rows: j.results.bindings.map(b => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, canon(v.type === 'uri' ? 'uri' : v.type === 'bnode' ? 'bnode' : 'literal', v.value, v.datatype, v['xml:lang'])]))) };
+  }
+  const bool = /<boolean>\s*(true|false)\s*<\/boolean>/.exec(text);
+  if (bool) return { boolean: bool[1] === 'true' };
+  const rows = [...text.matchAll(/<result>([\s\S]*?)<\/result>/g)].map(r => Object.fromEntries([...r[1].matchAll(/<binding name=['"]([^'"]+)['"]>\s*([\s\S]*?)\s*<\/binding>/g)].map(([, name, body]) => {
+    const uri = /^<uri>([\s\S]*)<\/uri>$/.exec(body), lit = /^<literal([^>]*)>([\s\S]*)<\/literal>$/.exec(body) ?? /^<literal([^>]*)\/>$/.exec(body);
+    if (uri) return [name, canon('uri', decode(uri[1]))];
+    if (lit) return [name, canon('literal', decode(lit[2] ?? ''), /datatype=['"]([^'"]+)/.exec(lit[1])?.[1], /xml:lang=['"]([^'"]+)/.exec(lit[1])?.[1])];
+    return [name, null];
+  })));
+  return { rows };
+}
+const actual = (b) => Object.fromEntries([...b].map(([k, v]) => [k.value, v.termType === 'NamedNode' ? 'U:' + v.value : v.termType === 'Literal' && !v.language ? `L:${v.value}|${v.datatype.value}` : null]));
+const key = row => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)));
+
+// The test's data as claims: terms from 2^31, one asserted claim per triple.
+async function load(quads) {
+  const db = await openNative(':memory:'), ids = new Map(), terms = [], q = s => `'${s.replaceAll("'", "''")}'`;
+  const id = t => { const k = t.termType + t.value + (t.datatype?.value ?? ''); if (!ids.has(k)) { ids.set(k, 2147483649 + ids.size); terms.push(t.termType === 'NamedNode' ? `(${ids.get(k)}, 'iri', ${q(t.value)}, NULL)` : `(${ids.get(k)}, 'literal', ${q(t.value)}, ${q(t.datatype.value)})`); } return ids.get(k); };
+  const claims = quads.map((t, i) => `('00000000-0000-0000-0000-${i.toString(16).padStart(12, '0')}', ${id(t.subject)}, ${id(t.predicate)}, ${id(t.object)}, 1, 'asserted')`);
+  await db.exec(`CREATE TABLE term(id BIGINT, kind VARCHAR, lex VARCHAR, datatype VARCHAR); CREATE TABLE claim(id UUID, s BIGINT, p BIGINT, o BIGINT, polarity TINYINT, kind VARCHAR);
+    CREATE TABLE annotation(claim UUID, p BIGINT, o BIGINT);${terms.length ? `INSERT INTO term VALUES ${terms.join(',')};` : ''}${claims.length ? `INSERT INTO claim VALUES ${claims.join(',')};` : ''}`);
+  return db;
+}
+
+const withTimeout = (promise, ms) => { let timer; return Promise.race([promise, new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), ms); })]).finally(() => clearTimeout(timer)); };
+
+async function run(test) {
+  const skip = reason => ({ status: 'skip', reason });
+  if (!test.query || !test.result) return skip('no query or result');
+  if (test.graphData) return skip('named graphs');
+  if (!/\.(srx|srj)$/.test(test.result)) return skip('result is not SELECT/ASK');
+  let quads = [];
+  if (test.data) {
+    try { quads = await parse(new URL(test.data), test.data.endsWith('.nt') ? 'N-Triples' : 'text/turtle'); } catch (e) { return skip('data does not parse as RDF 1.1'); }
+    if (quads.some(t => t.graph.termType !== 'DefaultGraph')) return skip('named graphs');
+    if (quads.some(t => [t.subject, t.object].some(x => x.termType === 'BlankNode'))) return skip('blank nodes in the data');
+    if (quads.some(t => t.object.termType === 'Literal' && t.object.language)) return skip('language tags in the data');
+    if (quads.some(t => t.object.termType === 'Quad')) return skip('triple terms in the data');
+  }
+  const want = await expected(new URL(test.result));
+  if (want.rows?.some(r => Object.values(r).includes(null))) return skip('blank nodes or language tags in the result');
+  const sparql = await readFile(new URL(test.query), 'utf8'), db = await load(quads);
+  try {
+    const engine = await claimsEngine(db, {}, { reifiers: false });
+    if (process.env.W3C_DEBUG && test.id.endsWith(process.env.W3C_DEBUG)) {
+      const original = engine.source.queryBindings.bind(engine.source);
+      engine.source.queryBindings = (op, c, o) => { const s = original(op, c, o); s.getProperty('metadata', m => console.log('metadata', op.type, JSON.stringify(m.variables?.map(v => v.variable ? v.variable.value : 'RAW ' + JSON.stringify(v))))); return s; };
+    }
+    const context = engine.context.set(KeysInitQuery.baseIRI, test.query);
+    if ('boolean' in want) {
+      const got = await withTimeout(engine.comunica.queryBoolean(sparql, context), TIMEOUT);
+      return got === want.boolean ? { status: 'pass' } : { status: 'fail', reason: `ASK gave ${got}` };
+    }
+    const stream = await withTimeout(engine.comunica.queryBindings(sparql, context), TIMEOUT);
+    const got = (await withTimeout(stream.toArray(), TIMEOUT)).map(actual);
+    if (got.some(r => Object.values(r).includes(null))) return skip('blank nodes or language tags in the answer');
+    const ordered = /order\s+by/i.test(sparql), a = got.map(key), w = want.rows.map(key);
+    const same = rows => ordered ? rows.join('\n') === w.join('\n') : rows.slice().sort().join('\n') === w.slice().sort().join('\n');
+    if (same(a)) return { status: 'pass', fallbacks: engine.source.fallbacks.length };
+    // Comunica over a plain in-memory store, as a reference: if it differs from the expected result too, the difference is not the compiler's
+    const reference = (await (await new QueryEngine().queryBindings(sparql, { sources: [new Store(quads)], baseIRI: test.query })).toArray()).map(actual).map(key);
+    return { status: 'fail', reason: `${a.length} rows, expected ${w.length}`, reference: same(reference) ? 'pass' : 'fail', fallbacks: engine.source.fallbacks.map(f => f.reason) };
+  } catch (e) {
+    return { status: e.message === 'timeout' ? 'timeout' : 'error', reason: e.message.slice(0, 120), at: e.stack?.split('\n').slice(1, 3).map(s => s.trim()).join(' <- ') };
+  } finally { db.close(); }
+}
+
+const manifests = process.argv.length > 2 ? process.argv.slice(2).map(m => new URL(m, pathToFileURL(process.cwd() + '/'))) :
+  [new URL('sparql11/manifest-sparql11-query.ttl', root), new URL('sparql12/manifest.ttl', root)];
+const results = {}, summary = {};
+for (const m of manifests) for await (const test of tests(m)) {
+  const r = results[test.id] = { dir: test.dir, ...await run(test) };
+  const s = summary[test.dir] ??= { pass: 0, fail: 0, error: 0, timeout: 0, skip: 0 };
+  s[r.status]++;
+}
+const total = Object.values(summary).reduce((a, s) => { for (const k in s) a[k] = (a[k] ?? 0) + s[k]; return a; }, {});
+for (const [dir, s] of Object.entries(summary)) console.log(`${dir.padEnd(22)} ${Object.entries(s).map(([k, v]) => `${k} ${v}`).join('  ')}`);
+console.log(`TOTAL ${Object.entries(total).map(([k, v]) => `${k} ${v}`).join('  ')}`);
+await mkdir(fileURLToPath(new URL('../results/', import.meta.url)), { recursive: true });
+await writeFile(fileURLToPath(new URL('../results/w3c.json', import.meta.url)), JSON.stringify({ summary, results }, null, 1));
+process.exit(0);

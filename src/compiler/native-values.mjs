@@ -49,6 +49,8 @@ function joinTypedTable(ctx, ref) {
  */
 export function nativeValue(ctx, ref, cast = false) {
   if (ref.kind === 'score') return { sql: ref.id, type: 'numeric', numericType: 'double' };
+  if (ref.kind === 'count') return { sql: ref.id, type: 'numeric', numericType: 'integer' };  // a COUNT is an integer column
+  if (ref.kind === 'encoded') unsupported('Filtering or ordering by a computed term');
   if (ref.nativeProvider) return ref.nativeProvider(cast);
   const typed = requireTyped(ref);
   if (!ref.valueSql) joinTypedTable(ctx, ref);

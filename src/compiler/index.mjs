@@ -1,3 +1,4 @@
+import { XSD } from '../terms.mjs';
 import { SqlContext } from './context.mjs';
 import { unsupported } from './errors.mjs';
 import { peelModifiers } from './modifiers.mjs';
@@ -19,7 +20,7 @@ function projectionColumns(projection, relation) {
       column: 'c' + index,
       kind: ref.kind,
       nullable: relation.nullable(name),
-      sql: ref.kind === 'score' ? ref.id : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
+      sql: ['score', 'encoded'].includes(ref.kind) ? ref.id : ref.kind === 'count' ? sql`to_json(['L',${ref.id}::VARCHAR,'','${raw(XSD)}integer'])::VARCHAR` : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
     };
   });
 }

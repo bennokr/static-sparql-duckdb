@@ -7,10 +7,13 @@ export class SqlContext {
     this.manifest = manifest;
     this.options = options;
     this.nativeJoins = 0;
+    this.existences = 0;
   }
 
   /** SQL subquery resolving a constant RDF term to its dictionary id (hash lookup prunes via zonemaps). */
   termId(term) {
+    const own = this.options.termId?.(term, this);  // a layout can name terms its dictionary does not hold (reifiers, triple terms)
+    if (own) return own;
     const key = encodeTerm(term);
     return sql`(SELECT id FROM terms WHERE h=md5_number_lower(${param(key)}) AND term=${param(key)})`;
   }
