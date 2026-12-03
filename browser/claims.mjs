@@ -1,10 +1,19 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
+import { Parser } from '@traqula/parser-sparql-1-2';
 import { claimsViewsEngine } from '../src/claims-layout.mjs';
+
+const parser = new Parser();
+
+/** `null` when the text is a SPARQL 1.2 query or update, else the parser's complaint (what it expected, the first lines of it). */
+export function checkSparql(sparql) {
+  try { parser.parse(sparql); return null; } catch (error) { return String(error.message).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 2).join(': ').slice(0, 300); }
+}
 
 /**
  * SPARQL 1.2 in the browser over the claim tables of a Pocket Knowledge release, read by range requests as Parquet:
  *   const claims = await openClaims({ base, claim: [...], annotation: [...], term, text, typed, wasm });
  *   const result = await claims.comunica.query(sparql, claims.context);   // a Comunica result, as the playground reads it
+ * `checkSparql(text)` is a SPARQL 1.2 syntax check for an editor: null, or a message.
  * The urls are relative to `base`; `wasm` is the url of the folder with the DuckDB-Wasm files (duckdb-eh.wasm, duckdb-browser-eh.worker.js, ...).
  */
 export async function openClaims({ base, claim, annotation, term, text, typed, wasm = 'duckdb/' }) {
