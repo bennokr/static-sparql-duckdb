@@ -94,10 +94,11 @@ export class DuckDBQuerySource {
       async () => {
         try {
           const rows = await this.executor.query(plan.sql, plan.params);
+          const terms = await this.resolve(plan, rows);
           call.rows = rows.length;
           call.elapsedMs = performance.now() - call.started;
           return new ArrayIterator(
-            rows.map(row => this.toBindings(plan, row)),
+            rows.map(row => this.toBindings(plan, row, terms)),
             { autoStart: false },
           );
         } catch (e) {
@@ -116,14 +117,23 @@ export class DuckDBQuerySource {
     return stream;
   }
 
-  toBindings(plan, row) {
+  /** A layout that returns ids (options.resolveIds) turns the ids of a result into terms with one query for all of them. */
+  async resolve(plan, rows) {
+    const columns = plan.columns.filter(c => c.resolve);
+    if (!columns.length) return undefined;
+    const ids = new Set(rows.flatMap(row => columns.map(c => row[c.column]).filter(id => id !== null && id !== undefined)).map(String));
+    return this.options.resolveIds(this.executor, ids);
+  }
+
+  toBindings(plan, row, terms) {
     const entries = plan.columns
       .filter(c => row[c.column] !== null && row[c.column] !== undefined)
-      .map(c => [factory.variable(c.name), this.toTerm(c, row[c.column])]);
+      .map(c => [factory.variable(c.name), this.toTerm(c, row[c.column], terms)]);
     return this.bindingsFactory.bindings(entries);
   }
 
-  toTerm(column, value) {
+  toTerm(column, value, terms) {
+    if (column.resolve) return decodeTerm(terms.get(String(value)));
     return column.kind === 'score'
       ? factory.literal(String(value), factory.namedNode(XSD + 'double'))
       : decodeTerm(value);

@@ -9,7 +9,7 @@ import { Parser, Store } from 'n3';
 import { QueryEngine } from '@comunica/query-sparql';
 import { KeysInitQuery } from '@comunica/context-entries';
 import { openNative } from '../src/native.mjs';
-import { claimsEngine } from '../src/claims-layout.mjs';
+import { claimsEngine, claimsViewsEngine } from '../src/claims-layout.mjs';
 
 const root = new URL('../test/w3c/rdf-tests/sparql/', import.meta.url);
 const MF = 'http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#', QT = 'http://www.w3.org/2001/sw/DataAccess/tests/test-query#';
@@ -86,7 +86,7 @@ async function run(test) {
   if (want.rows?.some(r => Object.values(r).includes(null))) return skip('blank nodes or language tags in the result');
   const sparql = await readFile(new URL(test.query), 'utf8'), db = await load(quads);
   try {
-    const engine = await claimsEngine(db, {}, { reifiers: false });
+    const engine = await (process.env.LAYOUT === 'views' ? claimsViewsEngine : claimsEngine)(db, {}, { reifiers: false });
     if (process.env.W3C_DEBUG && test.id.endsWith(process.env.W3C_DEBUG)) {
       const original = engine.source.queryBindings.bind(engine.source);
       engine.source.queryBindings = (op, c, o) => { const s = original(op, c, o); s.getProperty('metadata', m => console.log('metadata', op.type, JSON.stringify(m.variables?.map(v => v.variable ? v.variable.value : 'RAW ' + JSON.stringify(v))))); return s; };

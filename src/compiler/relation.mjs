@@ -62,7 +62,7 @@ function unionRef({ ctx, blocks, extras }, name, i) {
 
 function branchSelect(block, names, extras, k) {
   const select = new Select();
-  const nullId = raw('CAST(NULL AS UINTEGER)');
+  const nullId = raw('CAST(NULL AS BIGINT)');
   select.columns = [
     ...names.map((name, i) => sql`${block.bindings.get(name)?.id ?? nullId} AS ${raw(`"id${i}"`)}`),
     ...[...extras].map(([column, sqls]) => sql`${sqls[k]} AS ${raw(`"${column}"`)}`),

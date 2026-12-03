@@ -13,8 +13,7 @@ export const REIFIES = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies', NEG
 const REIFIES_ID = 4294967290, NEGATES_ID = 4294967291, REIFIER_BASE = 3221225472, TRIPLE_TERM_BASE = 3758096384;
 const UUID = 'urn:uuid:';
 
-const INDEXES = `CREATE UNIQUE INDEX reifier_rid ON reifier(rid); CREATE UNIQUE INDEX reifier_claim ON reifier(claim);
-  CREATE UNIQUE INDEX triple_terms_id ON triple_terms(id); CREATE INDEX triple_terms_spo ON triple_terms(s, p, o); CREATE UNIQUE INDEX term_dict_id ON term_dict(id);`;
+const INDEXES = '';  // none: the ART indexes were 60 of the file's 87 MB, and the engine's lookups are scans of a few hundred thousand rows
 const TERMS_VIEW = `CREATE VIEW terms AS
       SELECT id, term, h, language, datatype FROM term_dict
       UNION ALL SELECT rid, to_json(['N', '${UUID}' || claim::VARCHAR])::VARCHAR, NULL::UBIGINT, '', '' FROM reifier
@@ -81,4 +80,88 @@ export async function writeClaimsDatabase(executor, path, tables, options) {
 export async function claimsEngine(executor, tables, options) {
   const manifest = await projectClaims(executor, tables, options);
   return new StaticRdfEngine(executor, manifest, { termId: claimsTermId });
+}
+
+// ---- Views: no tables at all ------------------------------------------------------------------------------------------------
+// The same graph as views over the release's own tables (claim, annotation, term, which may be Parquet files read by range requests):
+// nothing is copied. A reifier's id is a hash of its claim key and a triple term's a hash of its triple (60 bits, in ranges above every
+// entity and term id), so no table maps them back: a constant in a query hashes to its id, and a result is decoded by a CASE on the
+// id's range. DuckDB's hash is stable within one database session, which is all an id has to be.
+const REIFIER_RANGE = 2n ** 61n, TRIPLE_TERM_RANGE = 2n ** 62n, TERM_RANGE = 2n ** 31n, LOCAL_RANGE = 2n ** 30n;
+const hashId = (expression, base) => `(${base}::BIGINT + (hash(${expression}) >> 4)::BIGINT)`;
+
+/** Creates the views `reifier`, `triple_terms`, `triples` and `terms` over the claim tables and returns the manifest. */
+export async function projectClaimsViews(executor, tables = {}, { reifiers = true } = {}) {
+  const t = { claim: 'claim', annotation: 'annotation', term: 'term', ...tables }, x = q => executor.exec(q);
+  const rid = hashId('c.id', REIFIER_RANGE), tid = hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE);
+  await x(`
+    CREATE VIEW reifier AS SELECT ${rid} AS rid, c.id AS claim, c.polarity FROM ${t.claim} c;
+    CREATE VIEW triple_terms AS SELECT DISTINCT ${tid} AS id, c.s, c.p, c.o FROM ${t.claim} c;
+    CREATE VIEW triples AS SELECT s, p, o FROM (
+        SELECT DISTINCT s, p, o FROM ${t.claim} WHERE polarity = 1 AND kind IN ('asserted', 'derived')
+        ${reifiers ? `UNION ALL SELECT ${rid}, CASE WHEN c.polarity < 0 THEN ${NEGATES_ID} ELSE ${REIFIES_ID} END, ${tid} FROM ${t.claim} c
+        UNION ALL SELECT ${hashId('a.claim', REIFIER_RANGE)}, a.p, a.o FROM ${t.annotation} a` : ''});
+    CREATE VIEW terms AS  -- the release's own terms (no hash: a constant is found by its lexical form, see claimsViewsTermId)
+      SELECT id::BIGINT AS id, CASE kind WHEN 'iri' THEN to_json(['N', lex])::VARCHAR ELSE to_json(['L', lex, '', datatype])::VARCHAR END AS term,
+        NULL::UBIGINT AS h, '' AS language, coalesce(datatype, '') AS datatype FROM ${t.term}
+      UNION ALL SELECT ${REIFIES_ID}, to_json(['N', '${REIFIES}'])::VARCHAR, NULL::UBIGINT, '', ''
+      UNION ALL SELECT ${NEGATES_ID}, to_json(['N', '${NEGATES}'])::VARCHAR, NULL::UBIGINT, '', '';
+    CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR);`);
+  const manifest = { schemaVersion: 3, config: { search: { keyword: [], prefix: [], fuzzy: [] }, filters: { numeric: [], integer: [], date: [], boolean: [] }, datatypeMappings: {} },
+    typedPredicates: {}, stringPredicates: [], counts: { triples: 0, terms: 0 } };
+  // An estimate from the row counts (free for Parquet): Comunica plans, and answers a zero-length path, by it; an empty graph must say 0.
+  const [{ n }] = await executor.query(`SELECT (SELECT count(*) FROM ${t.claim}) * ${reifiers ? 2 : 1} + (SELECT count(*) FROM ${t.annotation}) AS n`);
+  manifest.counts.triples = Number(n);
+  await executor.query('INSERT INTO metadata VALUES (?, ?)', ['manifest', JSON.stringify(manifest)]);
+  return { manifest, tables: t };
+}
+
+/** The id of a constant of a query in the view layout. */
+export function claimsViewsTermId(tables) {
+  return (term, ctx) => {
+    if (term.termType === 'NamedNode') {
+      if (term.value.startsWith(UUID)) return sql`${raw(REIFIER_RANGE)}::BIGINT + (hash(${param(term.value.slice(UUID.length))}::UUID) >> 4)::BIGINT`;
+      if (term.value === REIFIES) return raw(String(REIFIES_ID));
+      if (term.value === NEGATES) return raw(String(NEGATES_ID));
+      const entity = /^http:\/\/www\.wikidata\.org\/entity\/Q(\d+)$/.exec(term.value);
+      if (entity) return raw(entity[1]);
+      const local = /^urn:pc:local:(\d+)$/.exec(term.value);
+      if (local) return raw(String(LOCAL_RANGE + BigInt(local[1])));
+      return sql`(SELECT id FROM ${raw(tables.term)} WHERE kind='iri' AND lex=${param(term.value)})`;
+    }
+    if (term.termType === 'Literal') return sql`(SELECT id FROM ${raw(tables.term)} WHERE kind='literal' AND lex=${param(term.value)} AND datatype=${param(term.datatype.value)})`;
+    if (term.termType === 'Quad') return sql`${raw(TRIPLE_TERM_RANGE)}::BIGINT + (hash(${ctx.termId(term.subject)}, ${ctx.termId(term.predicate)}, ${ctx.termId(term.object)}) >> 4)::BIGINT`;
+  };
+}
+
+/**
+ * Turns the ids of a result into encoded terms (JSON), with at most three queries: entities and local entities by arithmetic, the
+ * release's terms by id, a reifier or a triple term by the hash of the claim or triple, which also gives the ids of a triple term's parts.
+ */
+export function claimsViewsResolve(tables) {
+  const entity = id => JSON.stringify(['N', id < LOCAL_RANGE ? `http://www.wikidata.org/entity/Q${id}` : `urn:pc:local:${id - LOCAL_RANGE}`]);
+  return async function resolveIds(executor, ids) {
+    const found = new Map(), list = [...ids].map(BigInt);
+    const lookup = async (sql, wanted) => (wanted.length ? executor.query(sql(wanted.join(',')), []) : []);
+    let parts = [], dictionary = list.filter(i => i >= TERM_RANGE && i < REIFIER_RANGE);
+    for (const i of list.filter(i => i < TERM_RANGE)) found.set(String(i), entity(i));
+    const reifiers = list.filter(i => i >= REIFIER_RANGE && i < TRIPLE_TERM_RANGE), triples = list.filter(i => i >= TRIPLE_TERM_RANGE);
+    for (const r of await lookup(w => `SELECT ${hashId('c.id', REIFIER_RANGE)} AS id, c.id::VARCHAR AS claim FROM ${tables.claim} c WHERE ${hashId('c.id', REIFIER_RANGE)} IN (${w})`, reifiers))
+      found.set(String(r.id), JSON.stringify(['N', UUID + r.claim]));
+    const tripleRows = await lookup(w => `SELECT DISTINCT ${hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE)} AS id, c.s, c.p, c.o FROM ${tables.claim} c WHERE ${hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE)} IN (${w})`, triples);
+    for (const r of tripleRows) parts.push(r.s, r.p, r.o);
+    dictionary = [...new Set([...dictionary, ...parts.map(BigInt).filter(i => i >= TERM_RANGE)])];
+    const reifies = [REIFIES_ID, NEGATES_ID].map(BigInt);
+    for (const r of await lookup(w => `SELECT id::VARCHAR AS id, term FROM terms WHERE id IN (${w})`, dictionary)) found.set(r.id, r.term);
+    found.set(String(REIFIES_ID), JSON.stringify(['N', REIFIES])); found.set(String(NEGATES_ID), JSON.stringify(['N', NEGATES]));
+    const part = id => (BigInt(id) < TERM_RANGE ? entity(BigInt(id)) : found.get(String(id)));
+    for (const r of tripleRows) found.set(String(r.id), JSON.stringify(['Q', part(r.s), part(r.p), part(r.o)]));
+    return found;
+  };
+}
+
+/** A StaticRdfEngine over the claim tables of `executor` (tables or views over Parquet) with nothing copied. */
+export async function claimsViewsEngine(executor, tables, options) {
+  const { manifest, tables: t } = await projectClaimsViews(executor, tables, options);
+  return new StaticRdfEngine(executor, manifest, { termId: claimsViewsTermId(t), resolveIds: claimsViewsResolve(t) });
 }

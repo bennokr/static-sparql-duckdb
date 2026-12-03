@@ -83,9 +83,12 @@ to correlated subqueries, `GROUP BY` with `COUNT` (also `DISTINCT`, `*`, `HAVING
 `BIND(a + b AS ?c)` (`+ - *`, with the numeric promotion of SPARQL) to a computed term. `SUM`, `AVG`, `MIN` and `MAX` need typed numeric
 columns, so Comunica still runs them over compiled patterns.
 
-`scripts/claims-project.mjs KB_TREE OUT.duckdb` writes the projection as a DuckDB file once per release (90 MB for 520,000 claims, 7 s); opening it
-takes 0.9 s natively and 2.5 s in DuckDB-Wasm (`StaticRdfEngine.create({ database, backend, engineOptions: { termId: claimsTermId } })`;
-in a browser, the file is read by range requests like any graph.duckdb).
+Nothing has to be copied: `claimsViewsEngine(executor)` makes the same graph as views over the release's own `claim`, `annotation` and `term`
+(Parquet files read by range requests, or tables). A reifier's id is a 60-bit hash of its claim key and a triple term's a hash of its triple,
+so no table maps them back; a result's ids are turned into terms by one batched query. Over the 520,000 claims of the general release it
+opens in 0.2 s and a query takes 0.1 to 0.4 s. `claimsEngine` materializes the projection instead (3 s, then fast lookups), and
+`scripts/claims-project.mjs KB_TREE OUT.duckdb` writes that as a DuckDB file (25 MB, 2 s) that `StaticRdfEngine.create({ database, backend,
+engineOptions: { termId: claimsTermId } })` opens natively or in DuckDB-Wasm.
 
 ```js
 import { claimsEngine } from 'duckdb-comunica/src/claims-layout.mjs';

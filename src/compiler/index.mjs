@@ -11,7 +11,7 @@ export { UnsupportedAlgebraError, UnsupportedServiceError } from './errors.mjs';
 
 const quote = s => '"' + s.replaceAll('"', '""') + '"';
 
-function projectionColumns(projection, relation) {
+function projectionColumns(projection, relation, options = {}) {
   return projection.map((name, index) => {
     const ref = relation.bindings.get(name);
     if (!ref) unsupported('Unbound projection');
@@ -19,8 +19,9 @@ function projectionColumns(projection, relation) {
       name,
       column: 'c' + index,
       kind: ref.kind,
+      resolve: ref.kind === 'term' && Boolean(options.resolveIds),  // the id is returned and the host turns it into a term
       nullable: relation.nullable(name),
-      sql: ['score', 'encoded'].includes(ref.kind) ? ref.id : ref.kind === 'count' ? sql`to_json(['L',${ref.id}::VARCHAR,'','${raw(XSD)}integer'])::VARCHAR` : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
+      sql: ['score', 'encoded'].includes(ref.kind) ? ref.id : ref.kind === 'term' && options.resolveIds ? ref.id : ref.kind === 'count' ? sql`to_json(['L',${ref.id}::VARCHAR,'','${raw(XSD)}integer'])::VARCHAR` : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
     };
   });
 }
@@ -64,7 +65,7 @@ export function compile(operation, manifest, options = {}) {
   const relation = buildRelation(ctx, body);
   const keys = orderKeys(ctx, relation.bindings, ordering);
   const projection = declared ?? [...relation.bindings.keys()];
-  const columns = projectionColumns(projection, relation);
+  const columns = projectionColumns(projection, relation, options);
   checkDistinctOrder(distinct, keys, projection);
   const statement = buildSelect({ columns, keys, relation, distinct, limit, offset }).toSql();
   return {
