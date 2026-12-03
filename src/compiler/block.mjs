@@ -42,7 +42,7 @@ export class Block {
       this.bindings.set(term.value, ref);
       return;
     }
-    if (['score', 'encoded', 'count'].some(k => old.kind === k || ref.kind === k)) unsupported('Joining computed values as RDF terms');
+    if (['score', 'encoded', 'count', 'number'].some(k => old.kind === k || ref.kind === k)) unsupported('Joining computed values as RDF terms');
     this.conditions.push(sql`${old.id}=${ref.id}`);
     this.bindings.set(term.value, mergeRefs(old, ref));
   }

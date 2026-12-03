@@ -5,6 +5,8 @@ import { FromItem, Select } from './select.mjs';
 import { join, raw, sql } from './sql.mjs';
 import { compileExpression } from './expressions.mjs';
 import { expressionKind } from './context.mjs';
+import { nativeValue } from './native-values.mjs';
+import { XSD } from '../terms.mjs';
 
 /**
  * A relation is what the outer SELECT reads from:
@@ -40,7 +42,7 @@ function branchNatives(ctx, blocks, name, cast) {
 function unionRef({ ctx, blocks, extras }, name, i) {
   const present = blocks.map(b => b.bindings.get(name));
   const everywhere = present.every(Boolean);
-  if (present.some(r => ['score', 'encoded', 'count'].includes(r?.kind))) unsupported('Computed values inside UNION branches');
+  if (present.some(r => ['score', 'encoded', 'count', 'number'].includes(r?.kind))) unsupported('Computed values inside UNION branches');
   const nativeProvider = cast => {
     if (!everywhere) unsupported('Typed filter/order on a variable missing from a UNION branch');
     const natives = branchNatives(ctx, blocks, name, cast);
@@ -95,6 +97,31 @@ const isAlias = e => e.type === 'extend' && expressionKind(e.expression) === 'te
 const underAliases = body => { let g = body; while (isAlias(g) || g.type === 'filter') g = g.input; return g; };  // aliases and HAVING
 
 /**
+ * SUM, AVG, MIN and MAX of a variable whose predicate is typed (the manifest says every object parses as one native type): the
+ * value column of its typed table is aggregated. SUM and AVG are new numbers (integer, decimal or double by the type, AVG of integers a
+ * decimal); MIN and MAX return the term they found (`arg_min`), so its lexical form is the data's. DISTINCT SUM and AVG count by value, which
+ * is not what SPARQL says (distinct terms), so they stay with Comunica.
+ */
+function numericAggregate(ctx, a, i, block, columns, bindings) {
+  const ref = expressionKind(a.expression) === 'term' ? block.bindings.get(a.expression.term?.value) : undefined;
+  if (!['sum', 'avg', 'min', 'max'].includes(a.aggregator) || ref?.kind !== 'term') unsupported(`Aggregate ${a.aggregator} of this argument`);
+  if (a.distinct && ['sum', 'avg'].includes(a.aggregator)) unsupported(`${a.aggregator.toUpperCase()}(DISTINCT)`);
+  const value = nativeValue(ctx, ref);
+  if (value.type !== 'numeric') unsupported(`${a.aggregator.toUpperCase()} of a non-numeric type`);
+  const type = value.numericType, name = `"a${i}"`;
+  if (a.aggregator === 'min' || a.aggregator === 'max') {
+    columns.push(sql`${raw(a.aggregator === 'min' ? 'arg_min' : 'arg_max')}(${ref.id}, ${value.sql}) AS ${raw(name)}`);
+    bindings.set(a.variable.value, { id: raw(`u.${name}`), kind: 'term', nullable: true, plain: false });
+    return;
+  }
+  const result = a.aggregator === 'sum' ? (type === 'integer' ? 'integer' : type) : (type === 'integer' || type === 'decimal' ? 'decimal' : type);
+  // (the quotient of an average is a double: it is given 15 digits, as a decimal)
+  const total = a.aggregator === 'sum' ? sql`COALESCE(SUM(${value.sql}), 0)` : result === 'decimal' ? sql`CAST(ROUND(SUM(CAST(${value.sql} AS DECIMAL(38,18))) / NULLIF(COUNT(${value.sql}), 0), 15) AS DECIMAL(38,15))` : sql`AVG(${value.sql})`;
+  columns.push(sql`${total} AS ${raw(name)}`);
+  bindings.set(a.variable.value, { id: raw(`u.${name}`), kind: 'number', numberType: result, nullable: true });
+}
+
+/**
  * GROUP BY with COUNT, COUNT(DISTINCT ?x) and COUNT(*): one derived table of group ids and counts, as the algebra builds it (the
  * aggregate is bound to a generated variable that an `extend` renames). SUM, AVG, MIN and MAX need typed values and stay with Comunica.
  */
@@ -107,7 +134,7 @@ function groupRelation(ctx, body) {
     bindings.set(v.value, { id: raw(`u."g${i}"`), kind: 'term', plain: false });
   });
   group.aggregates.forEach((a, i) => {
-    if (a.aggregator !== 'count') unsupported(`Aggregate ${a.aggregator}`);
+    if (a.aggregator !== 'count') return numericAggregate(ctx, a, i, block, columns, bindings);
     const wildcard = expressionKind(a.expression) === 'wildcard', ref = wildcard ? undefined : block.bindings.get(a.expression.term?.value);
     if (!wildcard && ref?.kind !== 'term') unsupported('COUNT of a computed or unbound variable');
     // COUNT(DISTINCT *) counts the distinct solutions: rows of every variable the group binds

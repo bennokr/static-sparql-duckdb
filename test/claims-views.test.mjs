@@ -22,3 +22,17 @@ test('the unmaterialized views answer as the materialized projection does', asyn
   for (const query of queries) assert.deepEqual(await rows(await views.queryBindings(PREFIXES + query)), await rows(await tables.queryBindings(PREFIXES + query)), query);
   assert.deepEqual(views.source.fallbacks, []);
 });
+
+test('the text file is read as language-tagged literals: labels, aliases, descriptions and definitions', async () => {
+  const db = await claimDatabase();
+  await db.exec(`CREATE TABLE text(entity_id BIGINT, language VARCHAR, text VARCHAR, kind VARCHAR, key VARCHAR);
+    INSERT INTO text VALUES (1, 'en', 'Alpha', 'label', NULL), (1, 'en', 'Alpha', 'label', NULL), (1, 'en', 'A', 'alias', NULL), (10, 'en', 'Beta', 'label', NULL), (1, 'en', 'a trait', 'trait_label', 'k')`);
+  const engine = await claimsViewsEngine(db, { text: 'text' });
+  const rows = async q => (await (await engine.queryBindings(PREFIXES + 'PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX skos: <http://www.w3.org/2004/02/skos/core#> ' + q)).toArray()).map(b => [...b].map(([k, v]) => `${k.value}=${v.value}@${v.language ?? ''}`).sort().join(' ')).sort();
+  assert.deepEqual(await rows('SELECT ?s ?l WHERE { ?s schema:memberOf ?o . ?o rdfs:label ?l }'), ['l=Beta@en s=http://www.wikidata.org/entity/Q1@']);
+  assert.deepEqual(await rows('SELECT ?s WHERE { ?s rdfs:label "Alpha"@en }'), ['s=http://www.wikidata.org/entity/Q1@']);
+  assert.deepEqual(await rows('SELECT ?a WHERE { wd:Q1 skos:altLabel ?a }'), ['a=A@en']);
+  assert.deepEqual(await rows('SELECT ?l WHERE { wd:Q1 rdfs:label ?l FILTER(LANG(?l) = "en") }'), ['l=Alpha@en']);  // LANG of a text term
+  assert.equal((await rows('SELECT ?l WHERE { wd:Q1 rdfs:label ?l }')).length, 1);  // a label of two sources is one triple
+  assert.deepEqual(engine.source.fallbacks, []);
+});

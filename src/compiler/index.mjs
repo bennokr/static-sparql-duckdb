@@ -11,6 +11,12 @@ export { UnsupportedAlgebraError, UnsupportedServiceError } from './errors.mjs';
 
 const quote = s => '"' + s.replaceAll('"', '""') + '"';
 
+/** A computed number as an encoded term: its datatype from the type of the aggregate, a decimal without its padding zeros. */
+function numberTerm(ref) {
+  const lexical = ref.numberType === 'decimal' ? sql`regexp_replace(regexp_replace(CAST(${ref.id} AS VARCHAR), '0+$', ''), '\\.$', '.0')` : sql`CAST(${ref.id} AS VARCHAR)`;
+  return sql`CASE WHEN ${ref.id} IS NULL THEN NULL ELSE to_json(['L',${lexical},'','${raw(XSD)}${raw(ref.numberType)}'])::VARCHAR END`;
+}
+
 function projectionColumns(projection, relation, options = {}) {
   return projection.map((name, index) => {
     const ref = relation.bindings.get(name);
@@ -21,7 +27,7 @@ function projectionColumns(projection, relation, options = {}) {
       kind: ref.kind,
       resolve: ref.kind === 'term' && Boolean(options.resolveIds),  // the id is returned and the host turns it into a term
       nullable: relation.nullable(name),
-      sql: ['score', 'encoded'].includes(ref.kind) ? ref.id : ref.kind === 'term' && options.resolveIds ? ref.id : ref.kind === 'count' ? sql`to_json(['L',${ref.id}::VARCHAR,'','${raw(XSD)}integer'])::VARCHAR` : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
+      sql: ['score', 'encoded'].includes(ref.kind) ? ref.id : ref.kind === 'term' && options.resolveIds ? ref.id : ref.kind === 'count' ? sql`to_json(['L',${ref.id}::VARCHAR,'','${raw(XSD)}integer'])::VARCHAR` : ref.kind === 'number' ? numberTerm(ref) : sql`(SELECT term FROM terms WHERE id=${ref.id})`,
     };
   });
 }

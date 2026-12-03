@@ -4,7 +4,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StaticRdfEngine } from '../src/index.node.mjs';
-import { claimsEngine, claimsTermId, writeClaimsDatabase } from '../src/claims-layout.mjs';
+import { claimsEngine, claimsTermId } from '../src/claims-layout.mjs';
+import { writeClaimsDatabase } from '../src/claims-database.mjs';
 import { claimDatabase, PREFIXES } from './claims-fixture.mjs';
 
 const queries = [

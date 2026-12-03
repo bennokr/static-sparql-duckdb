@@ -1,6 +1,7 @@
 import { sql, param, raw } from './compiler/sql.mjs';
 import { StaticRdfEngine } from './engine.mjs';
-import { openNative } from './native.mjs';
+import { typedTableSpecs } from './typed-tables.mjs';
+import { XSD } from './terms.mjs';
 
 // Projects the claim tables of a Pocket Knowledge release (claim, annotation, term) into the layout the compiler reads, as RDF 1.2:
 //   triples(s, p, o)       the base graph (every positive asserted or derived claim, once), and for every claim its reifier
@@ -11,10 +12,10 @@ import { openNative } from './native.mjs';
 // Everything is derived from the claim tables and can be rebuilt; nothing is stored for a term the claims already say.
 export const REIFIES = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies', NEGATES = 'urn:pc:ed:negates';
 const REIFIES_ID = 4294967290, NEGATES_ID = 4294967291, REIFIER_BASE = 3221225472, TRIPLE_TERM_BASE = 3758096384;
-const UUID = 'urn:uuid:';
+const UUID = 'urn:uuid:', LANG_STRING = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString';
 
-const INDEXES = '';  // none: the ART indexes were 60 of the file's 87 MB, and the engine's lookups are scans of a few hundred thousand rows
-const TERMS_VIEW = `CREATE VIEW terms AS
+export const INDEXES = '';  // none: the ART indexes were 60 of the file's 87 MB, and the engine's lookups are scans of a few hundred thousand rows
+export const TERMS_VIEW = `CREATE VIEW terms AS
       SELECT id, term, h, language, datatype FROM term_dict
       UNION ALL SELECT rid, to_json(['N', '${UUID}' || claim::VARCHAR])::VARCHAR, NULL::UBIGINT, '', '' FROM reifier
       UNION ALL SELECT q.id, to_json(['Q', ds.term, dp.term, d.term])::VARCHAR, NULL::UBIGINT, '', ''
@@ -59,21 +60,6 @@ export async function projectClaims(executor, tables = {}, { reifiers = true } =
 }
 
 /**
- * The projection as a DuckDB file (a cache, built once per release): the tables of `projectClaims` and the same `terms` view, for
- * `StaticRdfEngine.create({ database, backend, engineOptions: { termId: claimsTermId } })`, natively or in DuckDB-Wasm (range reads on
- * the file in a browser). `executor` is the connection holding the claim tables; it runs the projection in its own database.
- */
-export async function writeClaimsDatabase(executor, path, tables, options) {
-  await projectClaims(executor, tables, options);
-  await executor.exec(`ATTACH '${path.replaceAll("'", "''")}' AS out`);
-  for (const table of ['triples', 'triple_terms', 'term_dict', 'reifier', 'metadata']) await executor.exec(`CREATE TABLE out.${table} AS SELECT * FROM ${table}`);
-  await executor.exec('DETACH out');
-  const file = await openNative(path);
-  await file.exec(`${INDEXES} ${TERMS_VIEW}; CHECKPOINT;`);
-  file.close();
-}
-
-/**
  * A StaticRdfEngine over the claim tables of `executor`: SPARQL is compiled to SQL over the projected layout. `reifiers: false` leaves the
  * reifiers and annotations out of the graph, for claim tables that only carry plain triples (foreign RDF, the W3C tests).
  */
@@ -87,12 +73,15 @@ export async function claimsEngine(executor, tables, options) {
 // nothing is copied. A reifier's id is a hash of its claim key and a triple term's a hash of its triple (60 bits, in ranges above every
 // entity and term id), so no table maps them back: a constant in a query hashes to its id, and a result is decoded by a CASE on the
 // id's range. DuckDB's hash is stable within one database session, which is all an id has to be.
-const REIFIER_RANGE = 2n ** 61n, TRIPLE_TERM_RANGE = 2n ** 62n, TERM_RANGE = 2n ** 31n, LOCAL_RANGE = 2n ** 30n;
+const REIFIER_RANGE = 2n ** 61n, TRIPLE_TERM_RANGE = 2n ** 62n, TEXT_RANGE = 3n * 2n ** 61n, TERM_RANGE = 2n ** 31n, LOCAL_RANGE = 2n ** 30n;
+// The release's text file (language strings are not claims) as triples of language-tagged literals: a kind of text is a predicate.
+const TEXT_PREDICATES = { label: ['http://www.w3.org/2000/01/rdf-schema#label', 4294967289], alias: ['http://www.w3.org/2004/02/skos/core#altLabel', 4294967288],
+  description: ['http://schema.org/description', 4294967287], definition: ['http://www.w3.org/2004/02/skos/core#definition', 4294967286] };
 const hashId = (expression, base) => `(${base}::BIGINT + (hash(${expression}) >> 4)::BIGINT)`;
 
 /** Creates the views `reifier`, `triple_terms`, `triples` and `terms` over the claim tables and returns the manifest. */
-export async function projectClaimsViews(executor, tables = {}, { reifiers = true } = {}) {
-  const t = { claim: 'claim', annotation: 'annotation', term: 'term', ...tables }, x = q => executor.exec(q);
+export async function projectClaimsViews(executor, tables = {}, { reifiers = true, typed } = {}) {
+  const t = { claim: 'claim', annotation: 'annotation', term: 'term', text: null, ...tables }, x = q => executor.exec(q);
   const rid = hashId('c.id', REIFIER_RANGE), tid = hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE);
   await x(`
     CREATE VIEW reifier AS SELECT ${rid} AS rid, c.id AS claim, c.polarity FROM ${t.claim} c;
@@ -100,20 +89,57 @@ export async function projectClaimsViews(executor, tables = {}, { reifiers = tru
     CREATE VIEW triples AS SELECT s, p, o FROM (
         SELECT DISTINCT s, p, o FROM ${t.claim} WHERE polarity = 1 AND kind IN ('asserted', 'derived')
         ${reifiers ? `UNION ALL SELECT ${rid}, CASE WHEN c.polarity < 0 THEN ${NEGATES_ID} ELSE ${REIFIES_ID} END, ${tid} FROM ${t.claim} c
-        UNION ALL SELECT ${hashId('a.claim', REIFIER_RANGE)}, a.p, a.o FROM ${t.annotation} a` : ''});
+        UNION ALL SELECT ${hashId('a.claim', REIFIER_RANGE)}, a.p, a.o FROM ${t.annotation} a` : ''}
+        ${t.text ? `UNION ALL SELECT x.entity_id, CASE x.kind ${Object.entries(TEXT_PREDICATES).map(([k, [, id]]) => `WHEN '${k}' THEN ${id}`).join(' ')} END, ${hashId('x.language, x.text', TEXT_RANGE)}
+          FROM (SELECT DISTINCT entity_id, kind, language, text FROM ${t.text} WHERE key IS NULL AND kind IN (${Object.keys(TEXT_PREDICATES).map(k => `'${k}'`).join(',')})) x` : ''});
     CREATE VIEW terms AS  -- the release's own terms (no hash: a constant is found by its lexical form, see claimsViewsTermId)
       SELECT id::BIGINT AS id, CASE kind WHEN 'iri' THEN to_json(['N', lex])::VARCHAR ELSE to_json(['L', lex, '', datatype])::VARCHAR END AS term,
         NULL::UBIGINT AS h, '' AS language, coalesce(datatype, '') AS datatype FROM ${t.term}
       UNION ALL SELECT ${REIFIES_ID}, to_json(['N', '${REIFIES}'])::VARCHAR, NULL::UBIGINT, '', ''
-      UNION ALL SELECT ${NEGATES_ID}, to_json(['N', '${NEGATES}'])::VARCHAR, NULL::UBIGINT, '', '';
+      UNION ALL SELECT ${NEGATES_ID}, to_json(['N', '${NEGATES}'])::VARCHAR, NULL::UBIGINT, '', ''
+      ${t.text ? Object.values(TEXT_PREDICATES).map(([iri, id]) => `UNION ALL SELECT ${id}, to_json(['N', '${iri}'])::VARCHAR, NULL::UBIGINT, '', ''`).join('\n      ') : ''}
+      ${t.text ? `UNION ALL SELECT ${hashId('x.language, x.text', TEXT_RANGE)}, to_json(['L', x.text, x.language, '${LANG_STRING}'])::VARCHAR, NULL::UBIGINT, x.language, '${LANG_STRING}'
+        FROM (SELECT DISTINCT language, text FROM ${t.text} WHERE key IS NULL AND kind IN (${Object.keys(TEXT_PREDICATES).map(k => `'${k}'`).join(',')})) x` : ''};
     CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR);`);
+  // `typed` is what `typedValues` found, kept from an earlier open of this release (it takes a pass over the data): see scripts/claims-project.mjs
+  const { typedPredicates, stringPredicates } = await typedValues(executor, t, typed);
   const manifest = { schemaVersion: 3, config: { search: { keyword: [], prefix: [], fuzzy: [] }, filters: { numeric: [], integer: [], date: [], boolean: [] }, datatypeMappings: {} },
-    typedPredicates: {}, stringPredicates: [], counts: { triples: 0, terms: 0 } };
+    typedPredicates, stringPredicates, counts: { triples: 0, terms: 0 } };
   // An estimate from the row counts (free for Parquet): Comunica plans, and answers a zero-length path, by it; an empty graph must say 0.
   const [{ n }] = await executor.query(`SELECT (SELECT count(*) FROM ${t.claim}) * ${reifiers ? 2 : 1} + (SELECT count(*) FROM ${t.annotation}) AS n`);
   manifest.counts.triples = Number(n);
   await executor.query('INSERT INTO metadata VALUES (?, ?)', ['manifest', JSON.stringify(manifest)]);
   return { manifest, tables: t };
+}
+
+/**
+ * Typed values for FILTER, ORDER BY and aggregates: the views `integer_values`, `numeric_values` (double), `decimal_values`, `date_values`,
+ * `time_values` and `boolean_values` of (s, p, o, value) over the triples whose object is a literal that parses as that type, and the manifest's
+ * list of predicates whose every object does (`complete`), found in one pass over the data. A predicate with mixed numeric types is not typed.
+ */
+export async function typedValues(executor, t, known) {
+  const specs = typedTableSpecs({ filters: { numeric: [], integer: [], date: [], boolean: [] }, datatypeMappings: {} });
+  await executor.exec(`
+    CREATE VIEW typed_terms AS SELECT id::BIGINT AS id, lex AS lexical, datatype FROM ${t.term} WHERE kind = 'literal';
+    CREATE VIEW typed_source AS SELECT DISTINCT s, p, o FROM ${t.claim} WHERE polarity = 1 AND kind IN ('asserted', 'derived')
+      UNION ALL SELECT ${hashId('a.claim', REIFIER_RANGE)}, a.p, a.o FROM ${t.annotation} a;
+    ${specs.map(s => `CREATE VIEW ${s.table} AS SELECT x.s, x.p, x.o, ${s.value} AS value FROM typed_source x JOIN typed_terms m ON m.id = x.o WHERE ${s.valid};`).join('\n')}`);
+  if (known) return known;
+  const totals = new Map((await executor.query('SELECT p::VARCHAR AS p, count(*) AS n FROM typed_source GROUP BY p')).map(r => [r.p, Number(r.n)]));
+  const found = new Map();
+  for (const spec of specs) {
+    const rows = await executor.query(`SELECT v.p::VARCHAR AS p, count(*) AS n, list(DISTINCT m.datatype) AS datatypes FROM ${spec.table} v JOIN typed_terms m ON m.id = v.o GROUP BY v.p`);
+    for (const r of rows) found.set(r.p, [...(found.get(r.p) ?? []), { spec, count: Number(r.n), datatypes: r.datatypes.toArray ? [...r.datatypes.toArray()] : r.datatypes }]);
+  }
+  const typed = [...found].filter(([, v]) => v.length === 1).map(([p, [v]]) => [p, v]);  // one native type per predicate
+  const strings = await executor.query(`SELECT x.p::VARCHAR AS p FROM typed_source x JOIN typed_terms m ON m.id = x.o GROUP BY x.p HAVING bool_and(m.datatype = '${XSD}string') AND count(*) = (SELECT count(*) FROM typed_source y WHERE y.p = x.p)`);
+  const ids = [...new Set([...typed.map(([p]) => p), ...strings.map(r => r.p)])];
+  const names = new Map(ids.length ? (await executor.query(`SELECT id::VARCHAR AS id, lex FROM ${t.term} WHERE id IN (${ids.join(',')})`)).map(r => [r.id, r.lex]) : []);
+  const typedPredicates = {};
+  for (const [p, { spec, count, datatypes }] of typed) {
+    if (names.has(p)) typedPredicates[names.get(p)] = { table: spec.table, sqlType: spec.type, datatypes, count, totalObjects: totals.get(p), complete: count === totals.get(p) };
+  }
+  return { typedPredicates, stringPredicates: strings.map(r => names.get(r.p)).filter(Boolean).sort() };
 }
 
 /** The id of a constant of a query in the view layout. */
@@ -123,12 +149,15 @@ export function claimsViewsTermId(tables) {
       if (term.value.startsWith(UUID)) return sql`${raw(REIFIER_RANGE)}::BIGINT + (hash(${param(term.value.slice(UUID.length))}::UUID) >> 4)::BIGINT`;
       if (term.value === REIFIES) return raw(String(REIFIES_ID));
       if (term.value === NEGATES) return raw(String(NEGATES_ID));
+      const text = tables.text && Object.values(TEXT_PREDICATES).find(([iri]) => iri === term.value);
+      if (text) return raw(String(text[1]));
       const entity = /^http:\/\/www\.wikidata\.org\/entity\/Q(\d+)$/.exec(term.value);
       if (entity) return raw(entity[1]);
       const local = /^urn:pc:local:(\d+)$/.exec(term.value);
       if (local) return raw(String(LOCAL_RANGE + BigInt(local[1])));
       return sql`(SELECT id FROM ${raw(tables.term)} WHERE kind='iri' AND lex=${param(term.value)})`;
     }
+    if (term.termType === 'Literal' && term.language) return tables.text ? sql`${raw(TEXT_RANGE)}::BIGINT + (hash(${param(term.language)}, ${param(term.value)}) >> 4)::BIGINT` : sql`NULL::BIGINT`;
     if (term.termType === 'Literal') return sql`(SELECT id FROM ${raw(tables.term)} WHERE kind='literal' AND lex=${param(term.value)} AND datatype=${param(term.datatype.value)})`;
     if (term.termType === 'Quad') return sql`${raw(TRIPLE_TERM_RANGE)}::BIGINT + (hash(${ctx.termId(term.subject)}, ${ctx.termId(term.predicate)}, ${ctx.termId(term.object)}) >> 4)::BIGINT`;
   };
@@ -145,7 +174,9 @@ export function claimsViewsResolve(tables) {
     const lookup = async (sql, wanted) => (wanted.length ? executor.query(sql(wanted.join(',')), []) : []);
     let parts = [], dictionary = list.filter(i => i >= TERM_RANGE && i < REIFIER_RANGE);
     for (const i of list.filter(i => i < TERM_RANGE)) found.set(String(i), entity(i));
-    const reifiers = list.filter(i => i >= REIFIER_RANGE && i < TRIPLE_TERM_RANGE), triples = list.filter(i => i >= TRIPLE_TERM_RANGE);
+    const reifiers = list.filter(i => i >= REIFIER_RANGE && i < TRIPLE_TERM_RANGE), triples = list.filter(i => i >= TRIPLE_TERM_RANGE && i < TEXT_RANGE), texts = list.filter(i => i >= TEXT_RANGE);
+    for (const r of await lookup(w => `SELECT DISTINCT ${hashId('x.language, x.text', TEXT_RANGE)} AS id, x.text, x.language FROM ${tables.text} x WHERE ${hashId('x.language, x.text', TEXT_RANGE)} IN (${w})`, texts))
+      found.set(String(r.id), JSON.stringify(['L', r.text, r.language, 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString']));
     for (const r of await lookup(w => `SELECT ${hashId('c.id', REIFIER_RANGE)} AS id, c.id::VARCHAR AS claim FROM ${tables.claim} c WHERE ${hashId('c.id', REIFIER_RANGE)} IN (${w})`, reifiers))
       found.set(String(r.id), JSON.stringify(['N', UUID + r.claim]));
     const tripleRows = await lookup(w => `SELECT DISTINCT ${hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE)} AS id, c.s, c.p, c.o FROM ${tables.claim} c WHERE ${hashId('c.s, c.p, c.o', TRIPLE_TERM_RANGE)} IN (${w})`, triples);
