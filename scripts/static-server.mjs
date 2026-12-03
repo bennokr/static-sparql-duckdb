@@ -7,6 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 const TYPES = {
   '.html': 'text/html',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.mjs': 'text/javascript',
   '.js': 'text/javascript',
   '.json': 'application/json',
   '.wasm': 'application/wasm',
