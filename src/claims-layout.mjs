@@ -5,9 +5,9 @@ import { XSD } from './terms.mjs';
 import { probabilityLex, claimsOf, annotationsOf, probabilityLiterals, termsOf, PROBABILITY, PROBABILITY_ID, XSD_DOUBLE } from './claim-sql.mjs';
 
 // Projects the claim tables of a Pocket Knowledge release (claim, annotation, term; src/claim-sql.mjs says how a claim is named and what
-// its `logit` means) into the layout the compiler reads, as RDF 1.2:
-//   triples(s, p, o)       the base graph (every asserted or derived claim whose logit is above 0, once), and for every claim its reifier
-//                          `rdf:reifies` (or `ed:negates`, when its logit is below 0) a triple term, and the claim's annotations
+// its polarity and probability mean) into the layout the compiler reads, as RDF 1.2:
+//   triples(s, p, o)       the base graph (every asserted or derived claim of polarity 1, once), and for every claim its reifier
+//                          `rdf:reifies` (or `ed:negates`, when its polarity is -1: a source's denial) a triple term, and the claim's annotations
 //   triple_terms(id,s,p,o) a triple term, by id; a pattern `?r rdf:reifies <<( ?s ?p ?o )>>` joins it and binds the components
 //   terms                  the dictionary (entities as wd:Qn, the release's own terms) and, computed, the reifiers (urn:uuid:KEY)
 //                          and triple terms: ids from 3 * 2^30 up, which no entity or term id reaches
@@ -189,7 +189,7 @@ export function claimsViewsResolve(tables) {
     const found = new Map(), list = [...ids].map(BigInt);
     const lookup = async (sql, wanted) => (wanted.length ? executor.query(sql(wanted.join(',')), []) : []);
     const parts = [];
-    const probabilities = list.filter(i => probabilityLex(Number(i)) !== null);  // computed from a rule's logit: no table has them
+    const probabilities = list.filter(i => probabilityLex(Number(i)) !== null);  // computed from a claim's probability: no table has them
     let dictionary = list.filter(i => i >= TERM_RANGE && i < REIFIER_RANGE && !probabilities.includes(i));
     for (const i of probabilities) found.set(String(i), JSON.stringify(['L', probabilityLex(Number(i)), '', XSD_DOUBLE]));
     for (const i of list.filter(i => i < TERM_RANGE)) found.set(String(i), entity(i));

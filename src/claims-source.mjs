@@ -3,11 +3,11 @@ import { factory } from './terms.mjs';
 import { claimsOf, annotationsOf, termsOf, probabilityLex, PROBABILITY, PROBABILITY_ID, XSD_DOUBLE } from './claim-sql.mjs';
 
 // An RDF/JS source (`match`) over the claim tables of a Pocket Knowledge release (claim, annotation, term; src/claim-sql.mjs says how a
-// claim is named and what its logit means), read as RDF 1.2:
-//   - the base graph is every asserted or derived claim whose logit is above 0, as the triple it states;
-//   - every claim is a reifier (urn:uuid:KEY): `rdf:reifies <<( s p o )>>`, or `ed:negates <<( s p o )>>` when its logit is below 0
+// claim is named and what its polarity and probability mean), read as RDF 1.2:
+//   - the base graph is every asserted or derived claim of polarity 1, as the triple it states;
+//   - every claim is a reifier (urn:uuid:KEY): `rdf:reifies <<( s p o )>>`, or `ed:negates <<( s p o )>>` when its polarity is -1
 //     (the two are disjoint: a negation is not a reification);
-//   - the annotations of a claim are triples about its reifier, and a rule's claim has `ed:tripleProbability`.
+//   - the annotations of a claim are triples about its reifier, and a claim with a probability has `ed:tripleProbability`.
 // An entity id is wd:Qn (or urn:pc:local:n above 2^30); other terms are rows of `term`. Quoted triples are never stored: a pattern
 // with a triple term is a scan of `claim`. docs/sparql.md of the Pocket Knowledge repository says why.
 export const RDF_REIFIES = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies';

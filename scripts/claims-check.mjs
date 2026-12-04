@@ -16,8 +16,8 @@ const tables = existsSync(TEXT) ? { text: 'text' } : {};
 const one = async (sql, params) => Number((await db.query(sql, params))[0].n);
 const termId = async lex => (await db.query('SELECT id FROM term WHERE lex = ?', [lex]))[0].id;
 const [MEMBER, BIRTH, COMPLETE] = await Promise.all(['http://schema.org/memberOf', 'http://schema.org/birthPlace', 'urn:pc:ed:completeFor'].map(termId));
-const top = (await db.query("SELECT o FROM claim WHERE p = ? AND logit > 0 AND kind IN ('asserted', 'derived') GROUP BY o ORDER BY count(*) DESC LIMIT 1", [BIRTH]))[0].o;
-const HOLDS = "logit > 0 AND kind IN ('asserted', 'derived')";
+const top = (await db.query("SELECT o FROM claim WHERE p = ? AND polarity = 1 AND kind IN ('asserted', 'derived') GROUP BY o ORDER BY count(*) DESC LIMIT 1", [BIRTH]))[0].o;
+const HOLDS = "polarity = 1 AND kind IN ('asserted', 'derived')";
   // the match-based source: a reference
 const projected = performance.now(), compiled = process.env.LAYOUT === 'views' ? await claimsViewsEngine(db, tables) : await claimsEngine(db, tables);  // LAYOUT=views: nothing copied
 console.log(`projected the claim tables into triples and a dictionary in ${Math.round(performance.now() - projected)} ms`);
@@ -28,11 +28,11 @@ const sparql = async q => count(await (await compiled.queryBindings(PREFIX + q))
 
 const checks = [
   ['negative reifiers of memberOf', `SELECT (COUNT(*) AS ?n) WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> }`,
-    one('SELECT count(*) AS n FROM claim WHERE logit < 0 AND p = ?', [MEMBER])],
+    one('SELECT count(*) AS n FROM claim WHERE polarity = -1 AND p = ?', [MEMBER])],
   ['of those, absent from the base graph', `SELECT (COUNT(*) AS ?n) WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> . FILTER NOT EXISTS { ?s schema:memberOf ?o } }`,
-    one(`SELECT count(*) AS n FROM claim x WHERE x.logit < 0 AND x.p = ? AND NOT EXISTS (SELECT 1 FROM claim b WHERE b.${HOLDS.replaceAll(' AND ', ' AND b.')} AND b.p = x.p AND b.s = x.s AND b.o = x.o)`, [MEMBER])],
-  ['denials of a rule with a probability under 0.15 (computed from the logit, in millionths)', `SELECT ?s WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p . FILTER(xsd:double(?p) < 0.15) }`,
-    one("SELECT count(*) AS n FROM claim x WHERE x.kind IN ('mined', 'defeasible') AND x.logit < 0 AND x.p = ? AND round(1 / (1 + exp(-x.logit)) * 1e6) / 1e6 < 0.15", [MEMBER])],
+    one(`SELECT count(*) AS n FROM claim x WHERE x.polarity = -1 AND x.p = ? AND NOT EXISTS (SELECT 1 FROM claim b WHERE b.${HOLDS.replaceAll(' AND ', ' AND b.')} AND b.p = x.p AND b.s = x.s AND b.o = x.o)`, [MEMBER])],
+  ['estimates (peer negations) of memberOf with a probability under 0.15: reifiers, not denials', `SELECT ?s WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p . FILTER(xsd:double(?p) < 0.15) }`,
+    one("SELECT count(*) AS n FROM claim x WHERE x.probability IS NOT NULL AND x.p = ? AND round(x.probability * 1e6) / 1e6 < 0.15", [MEMBER])],
   ['entities complete for birth place (a mined claim, read through its reifier)', `SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?c rdf:reifies <<( ?s ed:completeFor schema:birthPlace )>> }`,
     one('SELECT count(DISTINCT s) AS n FROM claim WHERE p = ? AND o = ?', [COMPLETE, BIRTH])],
   ['... with a recorded birth place other than the commonest', `SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?c rdf:reifies <<( ?s ed:completeFor schema:birthPlace )>> . ?s schema:birthPlace ?v . FILTER NOT EXISTS { ?s schema:birthPlace wd:Q${top} } }`,

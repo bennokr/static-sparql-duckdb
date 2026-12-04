@@ -6,12 +6,12 @@ import { claimDatabase, claimName, PREFIXES } from './claims-fixture.mjs';
 const MEMBER = 2147483649;
 const queries = denial => [
   'SELECT ?s ?o WHERE { ?s schema:memberOf ?o }',
-  'SELECT ?s ?o ?p WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }',
+  'SELECT ?s ?o ?p WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }',
   'SELECT ?s WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> . FILTER NOT EXISTS { ?s schema:memberOf ?o } }',
   'SELECT ?r ?t WHERE { ?r rdf:reifies ?t }',
   'SELECT ?r WHERE { ?r rdf:reifies <<( wd:Q1 schema:memberOf wd:Q10 )>> }',
   `SELECT ?r WHERE { <urn:uuid:${denial}> ed:negates ?t . ?r rdf:reifies ?t }`,
-  'SELECT ?r ?p WHERE { ?r ed:tripleProbability ?p }',  // a rule claim only: computed from its logit
+  'SELECT ?r ?p WHERE { ?r ed:tripleProbability ?p }',  // an estimate only: a source's claim has none
   'SELECT ?r ?n WHERE { ?r ed:note ?n }',  // the string of a language-tagged term is in the text file
   'SELECT ?r WHERE { ?r ed:note "hello"@en }',
   'SELECT ?p (COUNT(?o) AS ?n) WHERE { ?s ?p ?o } GROUP BY ?p',
@@ -28,7 +28,7 @@ test('the unmaterialized views answer as the materialized projection does', asyn
   assert.deepEqual(views.source.fallbacks, []);
 });
 
-test('a rule claim has its probability, computed from the logit; a stated claim has none', async () => {
+test('an estimate has its probability, and a source\'s claim has none', async () => {
   const engine = await claimsViewsEngine(await claimDatabase(), { text: 'text' });
   const rows = (await (await engine.queryBindings(PREFIXES + 'SELECT ?p WHERE { ?r ed:tripleProbability ?p }')).toArray()).map(b => `${b.get('p').value}^${b.get('p').datatype.value.split('#')[1]}`).sort();
   assert.deepEqual(rows, ['0.2^double', '0.95^double']);

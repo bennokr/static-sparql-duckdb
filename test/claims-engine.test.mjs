@@ -7,7 +7,8 @@ import { claimDatabase, PREFIXES } from './claims-fixture.mjs';
 
 const queries = [
   'SELECT ?s ?o WHERE { ?s schema:memberOf ?o }',
-  'SELECT ?s ?o ?p WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }',
+  'SELECT ?s ?o ?p WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }',
+  'SELECT ?s ?o WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> }',
   'SELECT ?s WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> . FILTER NOT EXISTS { ?s schema:memberOf ?o } }',
   'SELECT ?r WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> }',
   'SELECT ?r WHERE { ?r rdf:reifies|ed:negates <<( ?s schema:memberOf ?o )>> }',

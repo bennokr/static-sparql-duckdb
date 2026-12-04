@@ -69,9 +69,9 @@ async function load(quads) {
     }
     return ids.get(k);
   };
-  const claims = quads.map(t => `(${id(t.subject)}, ${id(t.predicate)}, ${id(t.object)}, 1, 0, 'asserted', 9.2)`);
+  const claims = quads.map(t => `(${id(t.subject)}, ${id(t.predicate)}, ${id(t.object)}, 1, 0, 'asserted', 1, NULL)`);
   await db.exec(`CREATE TABLE term(id BIGINT, kind VARCHAR, lex VARCHAR, datatype VARCHAR, language VARCHAR);
-    CREATE TABLE claim(s BIGINT, p BIGINT, o BIGINT, source INTEGER, k INTEGER, kind VARCHAR, logit DOUBLE);
+    CREATE TABLE claim(s BIGINT, p BIGINT, o BIGINT, source INTEGER, k INTEGER, kind VARCHAR, polarity TINYINT, probability DOUBLE);
     CREATE TABLE annotation(s BIGINT, p BIGINT, o BIGINT, source INTEGER, k INTEGER, ap BIGINT, ao BIGINT);${terms.length ? `INSERT INTO term VALUES ${terms.join(',')};` : ''}${claims.length ? `INSERT INTO claim VALUES ${claims.join(',')};` : ''}`);
   return db;
 }

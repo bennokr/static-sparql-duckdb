@@ -31,5 +31,5 @@ test('a triple term is a ground constant, a pattern of constants and variables, 
 test('the triple-term functions take a triple term apart (evaluated by Comunica over the compiled patterns)', async () => {
   assert.deepEqual(values(await query('SELECT ?s WHERE { ?r ed:negates ?t . BIND(SUBJECT(?t) AS ?s) }'), 's'), [Q(2)]);
   assert.deepEqual(values(await query('SELECT ?o WHERE { ?r ed:negates ?t . BIND(OBJECT(?t) AS ?o) }'), 'o'), [Q(10)]);
-  assert.equal((await query('SELECT ?r WHERE { ?r rdf:reifies ?t . FILTER(isTRIPLE(?t)) }')).length, 3);
+  assert.equal((await query('SELECT ?r WHERE { ?r rdf:reifies ?t . FILTER(isTRIPLE(?t)) }')).length, 4);
 });

@@ -18,10 +18,12 @@ test('the base graph holds the positive asserted or derived claims once, and no 
   db.close();
 });
 
-test('a negation is a reifier that negates its triple, with an annotation, and it is not in the base graph', async () => {
+test('a denial is a reifier that negates its triple and is not in the base graph; an estimate reifies its triple with a probability', async () => {
   const { db, rows } = await fixture();
-  assert.deepEqual(await rows('SELECT ?s ?o ?p WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }'),
-    [{ s: 'http://www.wikidata.org/entity/Q2', o: 'http://www.wikidata.org/entity/Q10', p: '0.2' }]);
+  assert.deepEqual(await rows('SELECT ?s ?o WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> }'),
+    [{ s: 'http://www.wikidata.org/entity/Q2', o: 'http://www.wikidata.org/entity/Q10' }]);
+  assert.deepEqual(await rows('SELECT ?s ?o ?p WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }'),
+    [{ s: 'http://www.wikidata.org/entity/Q3', o: 'http://www.wikidata.org/entity/Q10', p: '0.2' }]);
   assert.deepEqual(await rows('SELECT ?s WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> . FILTER NOT EXISTS { ?s schema:memberOf ?o } }'),
     [{ s: 'http://www.wikidata.org/entity/Q2' }]);
   db.close();
@@ -37,8 +39,8 @@ test('a rule claim has its probability, and a language-tagged annotation its str
 
 test('rdf:reifies finds what holds and ed:negates what is denied: they are disjoint', async () => {
   const { db, rows } = await fixture();
-  assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> }')).length, 2);  // both voices of claim 1, not the denial
-  assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies|ed:negates <<( ?s schema:memberOf ?o )>> }')).length, 3);
+  assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies <<( ?s schema:memberOf ?o )>> }')).length, 3);  // both voices of claim 1 and the estimate, not the denial
+  assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies|ed:negates <<( ?s schema:memberOf ?o )>> }')).length, 4);
   assert.equal((await rows('SELECT ?r WHERE { ?r rdf:reifies <<( ?s ?p ?o )>> . ?r ed:negates <<( ?s ?p ?o )>> }')).length, 0);
   db.close();
 });
