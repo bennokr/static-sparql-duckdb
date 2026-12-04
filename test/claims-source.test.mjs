@@ -7,7 +7,7 @@ import { ClaimsSource } from '../src/claims-source.mjs';
 const bindings = async stream => (await stream.toArray()).map(b => Object.fromEntries([...b].map(([k, v]) => [k.value, v.value])));
 const engine = new QueryEngine();  // one for the file: each holds Comunica's actors and timers
 async function fixture() {
-  const db = await claimDatabase(), source = new ClaimsSource(db);
+  const db = await claimDatabase(), source = new ClaimsSource(db, { text: 'text' });
   return { db, rows: async sparql => bindings(await engine.queryBindings(PREFIXES + sparql, { sources: [source] })) };
 }
 
@@ -24,6 +24,14 @@ test('a negation is a reifier that negates its triple, with an annotation, and i
     [{ s: 'http://www.wikidata.org/entity/Q2', o: 'http://www.wikidata.org/entity/Q10', p: '0.2' }]);
   assert.deepEqual(await rows('SELECT ?s WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> . FILTER NOT EXISTS { ?s schema:memberOf ?o } }'),
     [{ s: 'http://www.wikidata.org/entity/Q2' }]);
+  db.close();
+});
+
+test('a rule claim has its probability, and a language-tagged annotation its string and language', async () => {
+  const { db, rows } = await fixture();
+  assert.deepEqual((await rows('SELECT ?p WHERE { ?r ed:tripleProbability ?p }')).map(r => r.p).sort(), ['0.2', '0.95']);
+  assert.deepEqual(await rows('SELECT ?n WHERE { ?r ed:note ?n }'), [{ n: 'hello' }]);
+  assert.deepEqual(await rows('SELECT ?n WHERE { ?r ed:note ?n FILTER(LANG(?n) = "en") }'), [{ n: 'hello' }]);
   db.close();
 });
 

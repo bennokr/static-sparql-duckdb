@@ -1,5 +1,5 @@
 // Runs the W3C SPARQL evaluation tests (query + data + expected SELECT/ASK results) through the claims engine, with the test's
-// data loaded as claims. Only what the claim tables can say is run: default graph, no blank nodes, no language tags, no triple
+// data loaded as claims. Only what the claim tables can say is run: default graph, no blank nodes, no triple
 // terms (the claim tables name a reifier by its claim and have no triple term as an ordinary object); the rest is a counted skip.
 //   node scripts/w3c.mjs [manifest ...]       default: sparql11 query manifest and the sparql12 manifest
 // Needs test/w3c/rdf-tests (git clone --depth 1 --filter=blob:none --sparse https://github.com/w3c/rdf-tests; sparse-checkout sparql).
@@ -34,9 +34,9 @@ async function* tests(url, seen = new Set()) {
   }
 }
 
-// Expected results: SPARQL JSON or XML, as canonical strings, or null when a blank node or language tag makes them incomparable.
+// Expected results: SPARQL JSON or XML, as canonical strings, or null when a blank node makes them incomparable.
 const decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-const canon = (type, value, datatype, lang) => type === 'uri' ? 'U:' + value : type === 'bnode' || lang ? null : `L:${value}|${datatype ?? XSD_STRING}`;
+const canon = (type, value, datatype, lang) => type === 'uri' ? 'U:' + value : type === 'bnode' ? null : lang ? `L:${value}@${lang.toLowerCase()}` : `L:${value}|${datatype ?? XSD_STRING}`;
 async function expected(url) {
   const text = await readFile(url, 'utf8');
   if (url.pathname.endsWith('.srj')) {
@@ -54,16 +54,25 @@ async function expected(url) {
   })));
   return { rows };
 }
-const actual = (b) => Object.fromEntries([...b].map(([k, v]) => [k.value, v.termType === 'NamedNode' ? 'U:' + v.value : v.termType === 'Literal' && !v.language ? `L:${v.value}|${v.datatype.value}` : null]));
+const actual = (b) => Object.fromEntries([...b].map(([k, v]) => [k.value, v.termType === 'NamedNode' ? 'U:' + v.value : v.termType === 'Literal' ? (v.language ? `L:${v.value}@${v.language.toLowerCase()}` : `L:${v.value}|${v.datatype.value}`) : null]));
 const key = row => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)));
 
-// The test's data as claims: terms from 2^31, one asserted claim per triple.
+// The test's data as claims: terms from 2^31, one asserted claim per triple (source 1), a language-tagged literal a term with its language.
 async function load(quads) {
   const db = await openNative(':memory:'), ids = new Map(), terms = [], q = s => `'${s.replaceAll("'", "''")}'`;
-  const id = t => { const k = t.termType + t.value + (t.datatype?.value ?? ''); if (!ids.has(k)) { ids.set(k, 2147483649 + ids.size); terms.push(t.termType === 'NamedNode' ? `(${ids.get(k)}, 'iri', ${q(t.value)}, NULL)` : `(${ids.get(k)}, 'literal', ${q(t.value)}, ${q(t.datatype.value)})`); } return ids.get(k); };
-  const claims = quads.map((t, i) => `('00000000-0000-0000-0000-${i.toString(16).padStart(12, '0')}', ${id(t.subject)}, ${id(t.predicate)}, ${id(t.object)}, 1, 'asserted')`);
-  await db.exec(`CREATE TABLE term(id BIGINT, kind VARCHAR, lex VARCHAR, datatype VARCHAR); CREATE TABLE claim(id UUID, s BIGINT, p BIGINT, o BIGINT, polarity TINYINT, kind VARCHAR);
-    CREATE TABLE annotation(claim UUID, p BIGINT, o BIGINT);${terms.length ? `INSERT INTO term VALUES ${terms.join(',')};` : ''}${claims.length ? `INSERT INTO claim VALUES ${claims.join(',')};` : ''}`);
+  const id = t => {
+    const k = t.termType + t.value + (t.datatype?.value ?? '') + (t.language ?? '');
+    if (!ids.has(k)) {
+      ids.set(k, 2147483649 + ids.size);
+      terms.push(t.termType === 'NamedNode' ? `(${ids.get(k)}, 'iri', ${q(t.value)}, NULL, NULL)`
+        : `(${ids.get(k)}, 'literal', ${q(t.value)}, ${q(t.datatype.value)}, ${t.language ? q(t.language) : 'NULL'})`);
+    }
+    return ids.get(k);
+  };
+  const claims = quads.map(t => `(${id(t.subject)}, ${id(t.predicate)}, ${id(t.object)}, 1, 0, 'asserted', 9.2)`);
+  await db.exec(`CREATE TABLE term(id BIGINT, kind VARCHAR, lex VARCHAR, datatype VARCHAR, language VARCHAR);
+    CREATE TABLE claim(s BIGINT, p BIGINT, o BIGINT, source INTEGER, k INTEGER, kind VARCHAR, logit DOUBLE);
+    CREATE TABLE annotation(s BIGINT, p BIGINT, o BIGINT, source INTEGER, k INTEGER, ap BIGINT, ao BIGINT);${terms.length ? `INSERT INTO term VALUES ${terms.join(',')};` : ''}${claims.length ? `INSERT INTO claim VALUES ${claims.join(',')};` : ''}`);
   return db;
 }
 
@@ -79,11 +88,10 @@ async function run(test) {
     try { quads = await parse(new URL(test.data), test.data.endsWith('.nt') ? 'N-Triples' : 'text/turtle'); } catch { return skip('data does not parse as RDF 1.1'); }
     if (quads.some(t => t.graph.termType !== 'DefaultGraph')) return skip('named graphs');
     if (quads.some(t => [t.subject, t.object].some(x => x.termType === 'BlankNode'))) return skip('blank nodes in the data');
-    if (quads.some(t => t.object.termType === 'Literal' && t.object.language)) return skip('language tags in the data');
     if (quads.some(t => t.object.termType === 'Quad')) return skip('triple terms in the data');
   }
   const want = await expected(new URL(test.result));
-  if (want.rows?.some(r => Object.values(r).includes(null))) return skip('blank nodes or language tags in the result');
+  if (want.rows?.some(r => Object.values(r).includes(null))) return skip('blank nodes in the result');
   const sparql = await readFile(new URL(test.query), 'utf8'), db = await load(quads);
   try {
     const engine = await (process.env.LAYOUT === 'views' ? claimsViewsEngine : claimsEngine)(db, {}, { reifiers: false });
@@ -98,7 +106,7 @@ async function run(test) {
     }
     const stream = await withTimeout(engine.comunica.queryBindings(sparql, context), TIMEOUT);
     const got = (await withTimeout(stream.toArray(), TIMEOUT)).map(actual);
-    if (got.some(r => Object.values(r).includes(null))) return skip('blank nodes or language tags in the answer');
+    if (got.some(r => Object.values(r).includes(null))) return skip('blank nodes in the answer');
     const ordered = /order\s+by/i.test(sparql), a = got.map(key), w = want.rows.map(key);
     const same = rows => ordered ? rows.join('\n') === w.join('\n') : rows.slice().sort().join('\n') === w.slice().sort().join('\n');
     if (same(a)) return { status: 'pass', fallbacks: engine.source.fallbacks.length };

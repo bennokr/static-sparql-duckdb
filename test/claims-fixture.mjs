@@ -1,22 +1,29 @@
 import { openNative } from '../src/native.mjs';
 
-// Entities 1 and 2, a class 10; terms from 2^31. Claim 1 holds, 4 is a second voice for it, 2 denies "2 memberOf 10" (mined, with a
-// probability), 3 says entity 1 is complete for birth place (mined: it is a reifier and no triple of the base graph).
-const MEMBER = 2147483649, PROBABILITY = 2147483650, COMPLETE = 2147483652, BIRTH = 2147483653, TWO_TENTHS = 2147483651;
-const id = n => `00000000-0000-0000-0000-00000000000${n}`;
+// Entities 1 and 2, a class 10; terms from 2^31. A claim has no id: its key is (source, s, p, o, k) and its name is that key as a UUID.
+// The first claim holds, the second is another source's voice for it, the third denies "2 memberOf 10" (mined; logit = log-odds 0.2), the
+// fourth says entity 1 is complete for birth place (mined: a reifier and no triple of the base graph). The first claim has a note in
+// a language: the string of that term is a row of the text file, not of `term`.
+const MEMBER = 2147483649, COMPLETE = 2147483652, BIRTH = 2147483653, NOTE = 2147483654, HELLO = 2147483655;
 export const PREFIXES = 'PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> PREFIX ed: <urn:pc:ed:> PREFIX schema: <http://schema.org/> PREFIX wd: <http://www.wikidata.org/entity/> ';
 export async function claimDatabase() {
   const db = await openNative(':memory:');
   await db.exec(`
-    CREATE TABLE term(id BIGINT, kind VARCHAR, lex VARCHAR, datatype VARCHAR);
-    INSERT INTO term VALUES (${MEMBER}, 'iri', 'http://schema.org/memberOf', NULL), (${PROBABILITY}, 'iri', 'urn:pc:ed:tripleProbability', NULL),
-      (${TWO_TENTHS}, 'literal', '0.2', 'http://www.w3.org/2001/XMLSchema#double'), (${COMPLETE}, 'iri', 'urn:pc:ed:completeFor', NULL),
-      (${BIRTH}, 'iri', 'http://schema.org/birthPlace', NULL);
-    CREATE TABLE claim(id UUID, s BIGINT, p BIGINT, o BIGINT, polarity TINYINT, kind VARCHAR);
-    INSERT INTO claim VALUES ('${id(1)}', 1, ${MEMBER}, 10, 1, 'asserted'), ('${id(4)}', 1, ${MEMBER}, 10, 1, 'derived'),
-      ('${id(2)}', 2, ${MEMBER}, 10, -1, 'mined'), ('${id(3)}', 1, ${COMPLETE}, ${BIRTH}, 1, 'mined');
-    CREATE TABLE annotation(claim UUID, p BIGINT, o BIGINT);
-    INSERT INTO annotation VALUES ('${id(2)}', ${PROBABILITY}, ${TWO_TENTHS});`);
+    CREATE TABLE term(id BIGINT, kind VARCHAR, lex VARCHAR, datatype VARCHAR, language VARCHAR);
+    INSERT INTO term VALUES (${MEMBER}, 'iri', 'http://schema.org/memberOf', NULL, NULL), (${COMPLETE}, 'iri', 'urn:pc:ed:completeFor', NULL, NULL),
+      (${BIRTH}, 'iri', 'http://schema.org/birthPlace', NULL, NULL), (${NOTE}, 'iri', 'urn:pc:ed:note', NULL, NULL),
+      (${HELLO}, 'literal', NULL, 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString', 'en');
+    CREATE TABLE text(entity_id BIGINT, language VARCHAR, text VARCHAR, kind VARCHAR, key VARCHAR);
+    INSERT INTO text VALUES (NULL, 'en', 'hello', 'term_literal', '${HELLO}');
+    CREATE TABLE claim(s BIGINT, p BIGINT, o BIGINT, source INTEGER, k INTEGER, kind VARCHAR, logit DOUBLE);
+    INSERT INTO claim VALUES (1, ${MEMBER}, 10, 1, 0, 'asserted', 9.2), (1, ${MEMBER}, 10, 2, 0, 'derived', 9.2),
+      (2, ${MEMBER}, 10, 3, 0, 'mined', ln(0.2 / 0.8)), (1, ${COMPLETE}, ${BIRTH}, 3, 0, 'mined', ln(0.95 / 0.05));
+    CREATE TABLE annotation(s BIGINT, p BIGINT, o BIGINT, source INTEGER, k INTEGER, ap BIGINT, ao BIGINT);
+    INSERT INTO annotation VALUES (1, ${MEMBER}, 10, 1, 0, ${NOTE}, ${HELLO});`);
   return db;
 }
 
+/** The name of the claim with this key, as the release computes it (claim_key in compact-kb/sql/macros.sql). */
+export async function claimName(db, source, s, p, o, k = 0) {
+  return (await db.query(`SELECT md5(concat_ws(chr(30), ?, ?, ?, ?, ?))::UUID::VARCHAR AS name`, [source, s, p, o, k]))[0].name;
+}
