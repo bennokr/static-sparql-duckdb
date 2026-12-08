@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { staticServer } from './static-server.mjs';
+import { openNative } from '../src/native.mjs';
 
 const site = process.argv[2];
 if (!site) throw new Error('Usage: node scripts/claims-browser-test.mjs SITE_DIR');
@@ -19,6 +20,12 @@ await writeFile(`${site}/probe.html`, `<!doctype html><meta charset=utf-8><scrip
   };
   window.ready = true;
 </script>`);
+// What the site's own files say, by SQL, for the queries to be compared with.
+const db = await openNative(':memory:');
+const estimates = String((await db.query(`SELECT count(*) AS n FROM read_parquet('${site}/kb/claim-*.parquet') c JOIN read_parquet('${site}/kb/term.parquet') t ON t.id = c.p
+  WHERE t.lex = 'http://schema.org/memberOf' AND c.probability < 0.5`))[0].n);
+db.close();
+assert.ok(Number(estimates) > 2000, `the release has ${estimates} estimates of memberOf under one half`);
 const server = staticServer(site);
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -34,12 +41,13 @@ await page.goto(`${origin}/probe.html`);
 await page.waitForFunction('window.ready', null, { timeout: 120000 });
 console.log(`opened in ${Math.round(await page.evaluate('window.opened'))} ms`);
 const P = 'PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX ed: <urn:pc:ed:> PREFIX schema: <http://schema.org/> ';
+const ESTIMATE = '?r rdf:reifies <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p . FILTER(?p < 0.5)';  // a peer negation
 const queries = [
-  ['negations, with labels', `SELECT ?sl ?ol ?p WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p . ?s rdfs:label ?sl . ?o rdfs:label ?ol } LIMIT 3`, rows => rows.length === 3],
+  ['peer negations, with labels', `SELECT ?sl ?ol ?p WHERE { ${ESTIMATE} ?s rdfs:label ?sl . ?o rdfs:label ?ol } LIMIT 3`, rows => rows.length === 3],
   ['a label', `SELECT ?s WHERE { ?s rdfs:label "Paris"@en }`, rows => rows.some(r => r.s.endsWith('/Q90'))],
-  ['count of the negations', `SELECT (COUNT(*) AS ?n) WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> }`, rows => rows[0].n === '4627'],
-  ['average probability, typed', `SELECT (AVG(?p) AS ?a) WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> ; ed:tripleProbability ?p }`, rows => Number(rows[0].a) > 0 && Number(rows[0].a) < 1],
-  ['not in the base graph', `SELECT ?s WHERE { ?r ed:negates <<( ?s schema:memberOf ?o )>> . FILTER NOT EXISTS { ?s schema:memberOf ?o } } LIMIT 2000`, rows => rows.length === 2000],
+  ['count of the peer negations', `SELECT (COUNT(*) AS ?n) WHERE { ${ESTIMATE} }`, rows => rows[0].n === estimates],
+  ['average probability, typed', `SELECT (AVG(?p) AS ?a) WHERE { ${ESTIMATE} }`, rows => Number(rows[0].a) > 0 && Number(rows[0].a) < 0.5],
+  ['not in the base graph', `SELECT ?s WHERE { ${ESTIMATE} FILTER NOT EXISTS { ?s schema:memberOf ?o } } LIMIT 2000`, rows => rows.length === 2000],
 ];
 for (const [name, query, ok] of queries) {
   const { rows, ms, fallbacks, statements } = await page.evaluate(q => window.run(q), P + query);
