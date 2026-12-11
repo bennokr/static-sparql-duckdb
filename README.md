@@ -44,7 +44,7 @@ The twelve BSBM Explore queries on the 100-product database (`test/bsbm-explore.
 | Q9 (DESCRIBE), Q12 (CONSTRUCT)     | one DuckDB statement, result shaped by Comunica    |
 | Q5 (arithmetic FILTER), Q6 (REGEX) | Comunica fallback over pushed-down triple patterns |
 
-Not supported: aggregates, property paths, GRAPH, federation, and unsupported OPTIONAL shapes.
+The SQL compiler supports aggregates over configured typed predicates. Other operations can run in Comunica over compiled patterns; SQL pushdown coverage depends on the graph layout. Named graphs and remote federation are outside this source’s contract.
 
 String `ORDER BY` caveat: the default is Unicode codepoint order, as SPARQL specifies for simple literals; Comunica's own sort uses locale collation, so mixed-case labels can differ between the two paths unless you pass `collation`.
 
@@ -98,4 +98,11 @@ await (await engine.queryBindings(`SELECT ?s WHERE { ?r <urn:pc:ed:negates> <<( 
 
 `src/claims-source.mjs` is the same graph as a plain RDF/JS source (one SQL query per triple pattern): a reference, not a fast path.
 `scripts/claims-check.mjs KB_TREE` compares queries with SQL on a release; `scripts/w3c.mjs` runs the W3C SPARQL tests whose data the
-claim tables can hold (default graph, no blank nodes, no language tags), after `scripts/fetch-w3c.sh`.
+claim tables can hold (default graph, no blank nodes or ordinary triple-term objects), after `scripts/fetch-w3c.sh`.
+The fetch script pins the corpus revision. `npm run verify` and CI fetch it and run the seven regression groups:
+missing files and unregistered skips fail the build. Two known upstream parser errors are reported as expected failures,
+with exact test IDs and messages in `test/w3c/expectations.json`; they are not counted as passes. The standalone runner
+exits nonzero on any unexpected failure, error or timeout. This is subset regression coverage, not full SPARQL conformance.
+
+`source.calls` records every query sent to the executor, including the queries that resolve claim IDs into RDF terms.
+`source.fallbacks` includes every subtree delegated to Comunica, including OPTIONAL shapes.

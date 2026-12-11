@@ -23,7 +23,7 @@
     "test": "mkdir -p results && node --test test/*.test.mjs",
     "test:range": "node scripts/range-test.mjs",
     "test:browser": "node scripts/browser-test.mjs",
-    "verify": "npm run lint && npm test && npm run test:range",
+    "verify": "sh scripts/fetch-w3c.sh && npm run lint && npm test && npm run test:range",
     "benchmark": "node scripts/benchmark.mjs",
     "benchmark:cold-file:bsbm": "node scripts/benchmark-cold-file-bsbm.mjs",
     "demo:build": "node scripts/build-demo.mjs",
@@ -50,6 +50,7 @@
     "globals": "17.13.0",
     "playwright": "1.64.0",
     "prettier": "3.9.9",
-    "sparqlalgebrajs": "5.0.2"
+    "sparqlalgebrajs": "5.0.2",
+    "sparqlxml-parse": "3.3.0"
   }
 }

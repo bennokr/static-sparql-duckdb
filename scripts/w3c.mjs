@@ -10,6 +10,8 @@ import { QueryEngine } from '@comunica/query-sparql';
 import { KeysInitQuery } from '@comunica/context-entries';
 import { openNative } from '../src/native.mjs';
 import { claimsEngine, claimsViewsEngine } from '../src/claims-layout.mjs';
+import { SparqlXmlParser } from 'sparqlxml-parse';
+import { Readable } from 'node:stream';
 
 const root = new URL('../test/w3c/rdf-tests/sparql/', import.meta.url);
 const MF = 'http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#', QT = 'http://www.w3.org/2001/sw/DataAccess/tests/test-query#';
@@ -35,24 +37,20 @@ async function* tests(url, seen = new Set()) {
 }
 
 // Expected results: SPARQL JSON or XML, as canonical strings, or null when a blank node makes them incomparable.
-const decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const canon = (type, value, datatype, lang) => type === 'uri' ? 'U:' + value : type === 'bnode' ? null : lang ? `L:${value}@${lang.toLowerCase()}` : `L:${value}|${datatype ?? XSD_STRING}`;
 async function expected(url) {
   const text = await readFile(url, 'utf8');
   if (url.pathname.endsWith('.srj')) {
     const j = JSON.parse(text);
     if ('boolean' in j) return { boolean: j.boolean };
-    return { rows: j.results.bindings.map(b => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, canon(v.type === 'uri' ? 'uri' : v.type === 'bnode' ? 'bnode' : 'literal', v.value, v.datatype, v['xml:lang'])]))) };
+    return { rows: j.results.bindings.map(b => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, canon(v.type, v.value, v.datatype, v['xml:lang'])]))) };
   }
-  const bool = /<boolean>\s*(true|false)\s*<\/boolean>/.exec(text);
-  if (bool) return { boolean: bool[1] === 'true' };
-  const rows = [...text.matchAll(/<result>([\s\S]*?)<\/result>/g)].map(r => Object.fromEntries([...r[1].matchAll(/<binding name=['"]([^'"]+)['"]>\s*([\s\S]*?)\s*<\/binding>/g)].map(([, name, body]) => {
-    const uri = /^<uri>([\s\S]*)<\/uri>$/.exec(body), lit = /^<literal([^>]*)>([\s\S]*)<\/literal>$/.exec(body) ?? /^<literal([^>]*)\/>$/.exec(body);
-    if (uri) return [name, canon('uri', decode(uri[1]))];
-    if (lit) return [name, canon('literal', decode(lit[2] ?? ''), /datatype=['"]([^'"]+)/.exec(lit[1])?.[1], /xml:lang=['"]([^'"]+)/.exec(lit[1])?.[1])];
-    return [name, null];
-  })));
-  return { rows };
+  const parser = new SparqlXmlParser();
+  try { return { boolean: await parser.parseXmlBooleanStream(Readable.from([text])) }; }
+  catch {
+    const rows = [];
+    for await (const binding of parser.parseXmlResultsStream(Readable.from([text]))) rows.push(binding);
+    return { rows: rows.map(b => Object.fromEntries(Object.entries(b).map(([name, term]) => [name, term.termType === 'NamedNode' ? 'U:' + term.value : term.termType === 'Literal' ? canon('literal', term.value, term.datatype.value, term.language) : null]))) }; }
 }
 const actual = (b) => Object.fromEntries([...b].map(([k, v]) => [k.value, v.termType === 'NamedNode' ? 'U:' + v.value : v.termType === 'Literal' ? (v.language ? `L:${v.value}@${v.language.toLowerCase()}` : `L:${v.value}|${v.datatype.value}`) : null]));
 const key = row => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)));
@@ -95,10 +93,6 @@ async function run(test) {
   const sparql = await readFile(new URL(test.query), 'utf8'), db = await load(quads);
   try {
     const engine = await (process.env.LAYOUT === 'views' ? claimsViewsEngine : claimsEngine)(db, {}, { reifiers: false });
-    if (process.env.W3C_DEBUG && test.id.endsWith(process.env.W3C_DEBUG)) {
-      const original = engine.source.queryBindings.bind(engine.source);
-      engine.source.queryBindings = (op, c, o) => { const s = original(op, c, o); s.getProperty('metadata', m => console.log('metadata', op.type, JSON.stringify(m.variables?.map(v => v.variable ? v.variable.value : 'RAW ' + JSON.stringify(v))))); return s; };
-    }
     const context = engine.context.set(KeysInitQuery.baseIRI, test.query);
     if ('boolean' in want) {
       const got = await withTimeout(engine.comunica.queryBoolean(sparql, context), TIMEOUT);
@@ -106,7 +100,7 @@ async function run(test) {
     }
     const stream = await withTimeout(engine.comunica.queryBindings(sparql, context), TIMEOUT);
     const got = (await withTimeout(stream.toArray(), TIMEOUT)).map(actual);
-    if (got.some(r => Object.values(r).includes(null))) return skip('blank nodes in the answer');
+    if (got.some(r => Object.values(r).includes(null))) return { status: 'fail', reason: 'unexpected blank node in the answer' };
     const ordered = /order\s+by/i.test(sparql), a = got.map(key), w = want.rows.map(key);
     const same = rows => ordered ? rows.join('\n') === w.join('\n') : rows.slice().sort().join('\n') === w.slice().sort().join('\n');
     if (same(a)) return { status: 'pass', fallbacks: engine.source.fallbacks.length };
@@ -118,17 +112,28 @@ async function run(test) {
   } finally { db.close(); }
 }
 
-const manifests = process.argv.length > 2 ? process.argv.slice(2).map(m => new URL(m, pathToFileURL(process.cwd() + '/'))) :
+const args = process.argv.slice(2), regression = args.includes('--regression');
+const expectations = JSON.parse(await readFile(new URL('../test/w3c/expectations.json', import.meta.url)));
+const manifests = regression ? expectations.groups.map(g => new URL(`sparql11/${g}/manifest.ttl`, root)) :
+  args.length ? args.map(m => new URL(m, pathToFileURL(process.cwd() + '/'))) :
   [new URL('sparql11/manifest-sparql11-query.ttl', root), new URL('sparql12/manifest.ttl', root)];
 const results = {}, summary = {};
 for (const m of manifests) for await (const test of tests(m)) {
-  const r = results[test.id] = { dir: test.dir, ...await run(test) };
-  const s = summary[test.dir] ??= { pass: 0, fail: 0, error: 0, timeout: 0, skip: 0 };
+  let outcome = await run(test);
+  if (regression && expectations.errors[test.id]) {
+    outcome = outcome.status === 'error' && outcome.reason === expectations.errors[test.id]
+      ? { ...outcome, status: 'xfail' } : { ...outcome, status: 'fail', reason: 'known parser failure changed; review its expectation' };
+  }
+  if (regression && outcome.status === 'skip' && expectations.skips[test.id] !== outcome.reason)
+    outcome = { status: 'fail', reason: `unregistered skip: ${outcome.reason}` };
+  const r = results[test.id] = { dir: test.dir, ...outcome };
+  const s = summary[test.dir] ??= { pass: 0, fail: 0, error: 0, timeout: 0, skip: 0, xfail: 0 };
   s[r.status]++;
 }
 const total = Object.values(summary).reduce((a, s) => { for (const k in s) a[k] = (a[k] ?? 0) + s[k]; return a; }, {});
 for (const [dir, s] of Object.entries(summary)) console.log(`${dir.padEnd(22)} ${Object.entries(s).map(([k, v]) => `${k} ${v}`).join('  ')}`);
 console.log(`TOTAL ${Object.entries(total).map(([k, v]) => `${k} ${v}`).join('  ')}`);
 await mkdir(fileURLToPath(new URL('../results/', import.meta.url)), { recursive: true });
-await writeFile(fileURLToPath(new URL('../results/w3c.json', import.meta.url)), JSON.stringify({ summary, results }, null, 1));
-process.exit(0);
+await writeFile(fileURLToPath(new URL('../results/w3c.json', import.meta.url)), JSON.stringify({ revision: expectations.revision, summary, results }, null, 1));
+const missingCases = regression && Object.keys(results).length !== expectations.caseCount;
+process.exitCode = missingCases || total.fail || total.error || total.timeout ? 1 : 0;

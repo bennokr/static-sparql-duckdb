@@ -1,8 +1,9 @@
-name: Demo
+name: CI and Demo
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -11,7 +12,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -30,16 +31,21 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: npm ci
+      - run: sh scripts/fetch-w3c.sh
       - run: npm run lint
       - run: npm run setup
       - run: npm test
+      - run: npm run test:range
       - run: npm run demo:build
       - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: build/demo
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     environment:

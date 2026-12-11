@@ -8,6 +8,7 @@ import { compile, UnsupportedAlgebraError, UnsupportedServiceError } from './com
 import { validateCollation } from './compiler/ordering.mjs';
 import { factory, decodeTerm, XSD } from './terms.mjs';
 import { localizeTextSearch } from './text-search-syntax.mjs';
+import { recordQueries } from './query-executor.mjs';
 
 /** Operations the source accepts: everything it can try to compile, or just triple-pattern joins and search. */
 const FULL_SHAPE = [
@@ -58,12 +59,12 @@ export class DuckDBQuerySource {
   /** options.collation: DuckDB collation (e.g. 'en') for string ORDER BY; default is binary codepoint order. */
   constructor(executor, manifest, options = {}) {
     if (options.collation) validateCollation(options.collation);
-    this.executor = executor;
+    this.calls = options.calls ?? [];
+    this.executor = recordQueries(executor, this.calls);
     this.manifest = manifest;
     this.options = options;
     this.referenceValue = options.basic ? 'urn:static-rdf:duckdb:basic' : 'urn:static-rdf:duckdb';
-    this.calls = options.calls ?? [];
-    this.fallbacks = [];
+    this.fallbacks = options.fallbacks ?? [];
     this.bindingsFactory = new BindingsFactory(factory);
   }
 
@@ -88,23 +89,11 @@ export class DuckDBQuerySource {
   }
 
   execute(plan) {
-    const call = { ...plan, started: performance.now() };
-    this.calls.push(call);
     const stream = new TransformIterator(
       async () => {
-        try {
-          const rows = await this.executor.query(plan.sql, plan.params);
-          const terms = await this.resolve(plan, rows);
-          call.rows = rows.length;
-          call.elapsedMs = performance.now() - call.started;
-          return new ArrayIterator(
-            rows.map(row => this.toBindings(plan, row, terms)),
-            { autoStart: false },
-          );
-        } catch (e) {
-          call.error = e.message;
-          throw e;
-        }
+        const rows = await this.executor.query(plan.sql, plan.params, plan);
+        const terms = await this.resolve(plan, rows);
+        return new ArrayIterator(rows.map(row => this.toBindings(plan, row, terms)), { autoStart: false });
       },
       { autoStart: false },
     );
@@ -117,7 +106,7 @@ export class DuckDBQuerySource {
     return stream;
   }
 
-  /** A layout that returns ids (options.resolveIds) turns the ids of a result into terms with one query for all of them. */
+  /** A layout that returns ids (options.resolveIds) turns the ids of a result into terms with batched queries. */
   async resolve(plan, rows) {
     const columns = plan.columns.filter(c => c.resolve);
     if (!columns.length) return undefined;
@@ -141,11 +130,12 @@ export class DuckDBQuerySource {
 
   /** Runs `operation` in a nested Comunica engine over a basic (patterns + search only) source. */
   fallback(operation, reason) {
-    if (!reason.message.startsWith('OPTIONAL')) this.fallbacks.push({ reason: reason.message });
+    this.fallbacks.push({ reason: reason.message });
     this.basic ??= new DuckDBQuerySource(this.executor, this.manifest, {
       ...this.options,
       basic: true,
       calls: this.calls,
+      fallbacks: this.fallbacks,
     });
     this.engine ??= new QueryEngine();
     // Comunica tags the root with the source it was assigned to; drop that so the nested engine assigns afresh.

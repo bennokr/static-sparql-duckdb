@@ -22,7 +22,7 @@ const show = v => (v.termType === 'Quad' ? `<<${v.subject.value} ${v.predicate.v
 const rows = async stream => (await stream.toArray()).map(b => JSON.stringify([...b].map(([k, v]) => [k.value, show(v)]).sort())).sort();
 
 test('the unmaterialized views answer as the materialized projection does', async () => {
-  const text = { text: 'text' }, denial = await claimName(await claimDatabase(), 3, 2, MEMBER, 10);
+  const text = { text: 'text' }, denial = await claimName(await claimDatabase(), { source: 3, s: 2, p: MEMBER, o: 10 });
   const views = await claimsViewsEngine(await claimDatabase(), text), tables = await claimsEngine(await claimDatabase(), text);
   for (const query of queries(denial)) assert.deepEqual(await rows(await views.queryBindings(PREFIXES + query)), await rows(await tables.queryBindings(PREFIXES + query)), query);
   assert.deepEqual(views.source.fallbacks, []);

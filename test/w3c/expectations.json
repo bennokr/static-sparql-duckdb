@@ -1,0 +1,34 @@
+{
+  "revision": "5a757a566e106f930935714f77ed818a96070d16",
+  "groups": [
+    "exists",
+    "negation",
+    "bind",
+    "bindings",
+    "grouping",
+    "project-expression",
+    "property-path"
+  ],
+  "caseCount": 102,
+  "skips": {
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/exists/manifest#exists03": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/exists/manifest#exists-graph-variable": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/negation/manifest#graph-minus": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#graph": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#graph-no-var": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#graph-from-named-1": "data does not parse as RDF 1.1",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#graph-from-named-2": "data does not parse as RDF 1.1",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#graph-from-named-3": "data does not parse as RDF 1.1",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-construct": "result is not SELECT/ASK",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-construct-group-by": "result is not SELECT/ASK",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-construct-limit": "result is not SELECT/ASK",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#pp06": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#pp07": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#pp34": "named graphs",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#pp35": "named graphs"
+  },
+  "errors": {
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-group-by-projection": "Variable not allowed in projection",
+    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-group-by-select-expression": "Use of ungrouped variable in projection of operation (?v)"
+  }
+}

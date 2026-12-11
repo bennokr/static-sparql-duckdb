@@ -25,6 +25,6 @@ export async function claimDatabase() {
 }
 
 /** The name of the claim with this key, as the release computes it (claim_key in compact-kb/sql/macros.sql). */
-export async function claimName(db, source, s, p, o, k = 0) {
+export async function claimName(db, { source, s, p, o, k = 0 }) {
   return (await db.query(`SELECT md5(concat_ws(chr(30), ?, ?, ?, ?, ?))::UUID::VARCHAR AS name`, [source, s, p, o, k]))[0].name;
 }
